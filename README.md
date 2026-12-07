@@ -1,1 +1,73 @@
-# BrickQuest
+# Brick Breaker Quest
+
+Brick Breaker Quest is a full-stack arcade game project. The current frontend
+includes a responsive home screen and an initial Phaser scene preview. Full
+gameplay, physics, collisions, scoring, and audio are not implemented yet.
+
+## Technology
+
+- **Frontend:** React, TypeScript, Vite, Tailwind CSS
+- **Game engine:** Phaser 3.90.0
+- **State and animation:** Zustand, Framer Motion
+- **Backend:** Node.js, Express, TypeScript
+- **Database:** MongoDB with Mongoose connection utility
+- **Authentication:** VELoop-provided integration (not implemented here)
+
+## Project structure
+
+```text
+client/
+  src/
+    components/       # Shared layout, game stats, Phaser host
+    config/           # Central game name
+    game/
+      scenes/         # Initial Phaser scene
+      logic/          # Reserved for game rules
+      physics/        # Reserved for Arcade Physics
+    pages/            # Home and game screens
+    services/api/     # Reserved for API services
+    store/            # Zustand application state
+server/
+  src/
+    config/           # Environment and Mongoose connection utility
+    controllers/
+    routes/
+    models/
+    services/
+```
+
+## Run locally
+
+Use a Node.js release supported by the installed Vite version. Install and run
+the backend in one terminal:
+
+```powershell
+Set-Location .\server
+npm ci
+Copy-Item .env.example .env
+npm run dev
+```
+
+Install and run the frontend from the workspace root in a second terminal:
+
+```powershell
+Set-Location .\client
+npm ci
+npm run dev
+```
+
+Vite proxies `/api` requests to the Express server on port 3000. The backend
+provides `GET /api/health`. MongoDB is not required for the current endpoint;
+`MONGODB_URI` is provided as a starting point for the later database
+integration.
+
+## Checks
+
+```powershell
+Set-Location .\client
+npm run build
+npm run lint
+
+Set-Location ..\server
+npm run build
+```

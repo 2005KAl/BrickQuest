@@ -1,0 +1,55 @@
+import Phaser from 'phaser'
+import { useEffect, useRef } from 'react'
+import { createPhaserConfig } from '../game/phaserConfig'
+import { ARCADE_SCENE_KEY } from '../game/scenes/ArcadeScene'
+
+interface PhaserGameProps {
+  paused: boolean
+}
+
+export function PhaserGame({ paused }: PhaserGameProps) {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const gameRef = useRef<Phaser.Game | null>(null)
+
+  useEffect(() => {
+    const parent = containerRef.current
+
+    if (!parent || gameRef.current) {
+      return
+    }
+
+    const game = new Phaser.Game(createPhaserConfig(parent))
+    gameRef.current = game
+
+    return () => {
+      if (gameRef.current === game) {
+        gameRef.current = null
+      }
+
+      game.destroy(true)
+    }
+  }, [])
+
+  useEffect(() => {
+    const game = gameRef.current
+
+    if (!game) {
+      return
+    }
+
+    if (paused) {
+      game.scene.pause(ARCADE_SCENE_KEY)
+    } else {
+      game.scene.resume(ARCADE_SCENE_KEY)
+    }
+  }, [paused])
+
+  return (
+    <div
+      aria-label="Phaser arcade game canvas"
+      className="aspect-video min-h-[260px] w-full [&_canvas]:block [&_canvas]:h-full [&_canvas]:w-full"
+      ref={containerRef}
+      role="img"
+    />
+  )
+}
