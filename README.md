@@ -1,8 +1,8 @@
 # Brick Breaker Quest
 
-Brick Breaker Quest is a full-stack arcade game project. The current frontend
-includes a responsive home screen and an initial Phaser scene preview. Full
-gameplay, physics, collisions, scoring, and audio are not implemented yet.
+Brick Breaker Quest is a full-stack arcade game project. The frontend includes
+a responsive level map, locally persisted level progression, and Phaser Arcade
+Physics gameplay. A level is completed when all its bricks are cleared.
 
 ## Technology
 
@@ -21,9 +21,8 @@ client/
     components/       # Shared layout, game stats, Phaser host
     config/           # Central game name
     game/
-      scenes/         # Initial Phaser scene
-      logic/          # Reserved for game rules
-      physics/        # Reserved for Arcade Physics
+      scenes/         # Phaser gameplay and collision handling
+      levels.ts       # Available levels
     pages/            # Home and game screens
     services/api/     # Reserved for API services
     store/            # Zustand application state
@@ -60,6 +59,10 @@ Vite proxies `/api` requests to the Express server on port 3000. The backend
 provides `GET /api/health`. MongoDB is not required for the current endpoint;
 `MONGODB_URI` is provided as a starting point for the later database
 integration.
+
+Level progress is saved in browser local storage. The first level is available
+at the start; clearing all bricks unlocks the next level. Gameplay supports
+mouse and touch aiming, a dotted trajectory preview, and wall bouncing.
 
 ## Checks
 

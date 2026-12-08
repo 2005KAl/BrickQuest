@@ -1,8 +1,8 @@
 import { AnimatePresence, motion } from 'framer-motion'
 import { AppShell } from '../components/AppShell'
-import { GameStat } from '../components/GameStat'
 import { PhaserGame } from '../components/PhaserGame'
 import { GAME_NAME } from '../config/game'
+import { LEVELS } from '../game/levels'
 import { useGameStore } from '../store/gameStore'
 
 interface GamePageProps {
@@ -13,6 +13,10 @@ export default function GamePage({ onBack }: GamePageProps) {
   const isPaused = useGameStore((state) => state.isPaused)
   const togglePause = useGameStore((state) => state.togglePause)
   const reducedMotion = useGameStore((state) => state.reducedMotion)
+  const currentLevel = useGameStore((state) => state.currentLevel)
+  const completedLevels = useGameStore((state) => state.completedLevels)
+  const completeLevel = useGameStore((state) => state.completeLevel)
+  const levelComplete = completedLevels.includes(currentLevel)
 
   return (
     <AppShell>
@@ -38,7 +42,7 @@ export default function GamePage({ onBack }: GamePageProps) {
               {GAME_NAME}
             </p>
             <p className="mt-0.5 text-[9px] font-bold uppercase tracking-[0.2em] text-cyan-300 sm:text-[10px]">
-              Arcade run
+              Level {currentLevel}
             </p>
           </div>
 
@@ -57,22 +61,12 @@ export default function GamePage({ onBack }: GamePageProps) {
           <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
             <div>
               <p className="text-[10px] font-bold uppercase tracking-[0.22em] text-slate-500">
-                Current run
+                Level {currentLevel}
               </p>
               <h1 className="mt-2 text-2xl font-black tracking-tight text-white sm:text-3xl">
-                The arcade is yours.
+                Aim. Launch. Clear the bricks.
               </h1>
             </div>
-            <span className="inline-flex items-center gap-2 rounded-full border border-lime-200/15 bg-lime-300/[0.06] px-3 py-1.5 text-[10px] font-bold uppercase tracking-[0.15em] text-lime-200">
-              <span className="h-1.5 w-1.5 rounded-full bg-lime-300" />
-              Preview build
-            </span>
-          </div>
-
-          <div className="mb-4 grid grid-cols-3 gap-3 sm:mb-5 sm:gap-4">
-            <GameStat label="Score" value="00000" accent="cyan" />
-            <GameStat label="Level" value="01" accent="violet" />
-            <GameStat label="Lives" value="03" accent="lime" />
           </div>
 
           <section
@@ -80,7 +74,11 @@ export default function GamePage({ onBack }: GamePageProps) {
             className="overflow-hidden rounded-[1.5rem] border border-white/10 bg-slate-950/70 p-2 shadow-[0_30px_90px_-40px_rgba(34,211,238,0.2)] sm:rounded-[2rem] sm:p-3"
           >
             <div className="relative overflow-hidden rounded-[1.15rem] bg-[#0b1020] sm:rounded-[1.5rem]">
-              <PhaserGame paused={isPaused} />
+              <PhaserGame
+                level={currentLevel}
+                onLevelWon={completeLevel}
+                paused={isPaused}
+              />
               <AnimatePresence>
                 {isPaused && (
                   <motion.div
@@ -104,11 +102,48 @@ export default function GamePage({ onBack }: GamePageProps) {
                   </motion.div>
                 )}
               </AnimatePresence>
+              <AnimatePresence>
+                {levelComplete && (
+                  <motion.div
+                    animate={{ opacity: 1 }}
+                    className="absolute inset-0 z-20 grid place-items-center bg-slate-950/70 p-5 backdrop-blur-sm"
+                    exit={{ opacity: 0 }}
+                    initial={{ opacity: 0 }}
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="level-complete-title"
+                  >
+                    <div className="w-full max-w-sm rounded-3xl border border-amber-200/20 bg-slate-900 p-7 text-center shadow-2xl">
+                      <p className="text-sm font-black uppercase tracking-[0.2em] text-amber-200">
+                        Bricks cleared
+                      </p>
+                      <h2
+                        className="mt-3 text-3xl font-black text-white"
+                        id="level-complete-title"
+                      >
+                        Level complete!
+                      </h2>
+                      <p className="mt-2 text-sm text-slate-400">
+                        {currentLevel < LEVELS.length
+                          ? `Level ${currentLevel + 1} is now unlocked.`
+                          : 'You cleared every available level!'}
+                      </p>
+                      <button
+                        className="mt-6 min-h-12 w-full rounded-xl bg-gradient-to-r from-amber-300 to-orange-400 px-5 font-extrabold text-orange-950 transition hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-amber-200"
+                        onClick={onBack}
+                        type="button"
+                      >
+                        Choose a level
+                      </button>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
           </section>
 
           <div className="mt-4 flex flex-col gap-3 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between">
-            <p>Scene preview — physics, scoring, and controls are not active yet.</p>
+            <p>Move to aim. Click or tap to launch.</p>
             <button
               className="self-start font-semibold text-slate-300 underline decoration-white/20 underline-offset-4 transition hover:text-white sm:self-auto"
               onClick={onBack}

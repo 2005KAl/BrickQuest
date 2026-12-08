@@ -18,6 +18,13 @@ export function createPhaserConfig(
       antialias: true,
       roundPixels: true,
     },
+    physics: {
+      default: 'arcade',
+      arcade: {
+        debug: false,
+        gravity: { x: 0, y: 0 },
+      },
+    },
     scene: [ArcadeScene],
   }
 }
