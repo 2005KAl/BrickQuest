@@ -3,6 +3,7 @@ import { ArcadeScene } from './scenes/ArcadeScene'
 
 export function createPhaserConfig(
   parent: HTMLElement,
+  level: number,
 ): Phaser.Types.Core.GameConfig {
   return {
     type: Phaser.AUTO,
@@ -25,6 +26,6 @@ export function createPhaserConfig(
         gravity: { x: 0, y: 0 },
       },
     },
-    scene: [ArcadeScene],
+    scene: [new ArcadeScene(level)],
   }
 }

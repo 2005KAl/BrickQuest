@@ -1,5 +1,7 @@
+import { useCallback, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { AppShell } from '../components/AppShell'
+import { GameStat } from '../components/GameStat'
 import { PhaserGame } from '../components/PhaserGame'
 import { GAME_NAME } from '../config/game'
 import { LEVELS } from '../game/levels'
@@ -10,13 +12,20 @@ interface GamePageProps {
 }
 
 export default function GamePage({ onBack }: GamePageProps) {
+  const [score, setScore] = useState(0)
+  const [levelComplete, setLevelComplete] = useState(false)
   const isPaused = useGameStore((state) => state.isPaused)
   const togglePause = useGameStore((state) => state.togglePause)
   const reducedMotion = useGameStore((state) => state.reducedMotion)
   const currentLevel = useGameStore((state) => state.currentLevel)
-  const completedLevels = useGameStore((state) => state.completedLevels)
   const completeLevel = useGameStore((state) => state.completeLevel)
-  const levelComplete = completedLevels.includes(currentLevel)
+  const handleLevelWon = useCallback(
+    (level: number) => {
+      completeLevel(level)
+      setLevelComplete(true)
+    },
+    [completeLevel],
+  )
 
   return (
     <AppShell>
@@ -67,6 +76,13 @@ export default function GamePage({ onBack }: GamePageProps) {
                 Aim. Launch. Clear the bricks.
               </h1>
             </div>
+            <div className="w-full sm:w-40">
+              <GameStat
+                accent="cyan"
+                label="Score"
+                value={score.toLocaleString()}
+              />
+            </div>
           </div>
 
           <section
@@ -76,7 +92,8 @@ export default function GamePage({ onBack }: GamePageProps) {
             <div className="relative overflow-hidden rounded-[1.15rem] bg-[#0b1020] sm:rounded-[1.5rem]">
               <PhaserGame
                 level={currentLevel}
-                onLevelWon={completeLevel}
+                onLevelWon={handleLevelWon}
+                onScoreChange={setScore}
                 paused={isPaused}
               />
               <AnimatePresence>

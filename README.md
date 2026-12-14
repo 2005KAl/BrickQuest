@@ -61,8 +61,11 @@ provides `GET /api/health`. MongoDB is not required for the current endpoint;
 integration.
 
 Level progress is saved in browser local storage. The first level is available
-at the start; clearing all bricks unlocks the next level. Gameplay supports
-mouse and touch aiming, a dotted trajectory preview, and wall bouncing.
+at the start; clearing all bricks unlocks the next level. The twelve levels use
+distinct layouts with increasing brick density, brick health, and ball speed.
+Stronger bricks display their remaining health; hits and clears award score.
+Gameplay supports mouse and touch aiming, a dotted trajectory preview, and
+wall bouncing.
 
 ## Checks
 

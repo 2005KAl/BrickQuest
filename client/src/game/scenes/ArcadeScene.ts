@@ -1,14 +1,25 @@
 import Phaser from 'phaser'
+import {
+  BRICK_LAYOUT_COLUMNS,
+  getLevelConfig,
+  type LevelConfig,
+} from '../levels'
 
 export const ARCADE_SCENE_KEY = 'ArcadeScene'
 export const LEVEL_WON_EVENT = 'level-won'
+export const SCORE_UPDATED_EVENT = 'score-updated'
 
-const BRICK_COLORS = [
-  0xe879f9, 0xa78bfa, 0x818cf8, 0x38bdf8, 0x67e8f9, 0xa3e635,
-]
 const BALL_RADIUS = 8
-const BALL_SPEED = 430
 const WALL_INSET = 12
+const BRICK_HIT_POINTS = 10
+const BRICK_CLEAR_BONUS = 20
+
+interface BrickState {
+  row: number
+  column: number
+  health: number
+  healthLabel?: Phaser.GameObjects.Text
+}
 
 export class ArcadeScene extends Phaser.Scene {
   private bricks!: Phaser.Physics.Arcade.StaticGroup
@@ -21,9 +32,18 @@ export class ArcadeScene extends Phaser.Scene {
   private aimDirection = new Phaser.Math.Vector2(0, -1)
   private boardWidth = 0
   private boardHeight = 0
+  private readonly levelConfig: LevelConfig
+  private readonly brickStates = new WeakMap<
+    Phaser.GameObjects.GameObject,
+    BrickState
+  >()
+  private score = 0
+  private hasCreatedBricks = false
+  private hasWon = false
 
-  constructor() {
+  constructor(level: number) {
     super({ key: ARCADE_SCENE_KEY })
+    this.levelConfig = getLevelConfig(level)
   }
 
   create() {
@@ -72,22 +92,40 @@ export class ArcadeScene extends Phaser.Scene {
     this.isLaunched = true
     this.trajectory.clear()
     this.ballBody.setVelocity(
-      this.aimDirection.x * BALL_SPEED,
-      this.aimDirection.y * BALL_SPEED,
+      this.aimDirection.x * this.levelConfig.ballSpeed,
+      this.aimDirection.y * this.levelConfig.ballSpeed,
     )
   }
 
-  private readonly handleBrickHit = (
-    _ball: unknown,
-    brick: unknown,
-  ) => {
-    if (!(brick instanceof Phaser.GameObjects.GameObject)) {
+  private readonly handleBrickHit = (_ball: unknown, brick: unknown) => {
+    if (
+      !(brick instanceof Phaser.GameObjects.Rectangle) ||
+      !brick.active
+    ) {
       return
     }
 
-    brick.destroy()
+    const state = this.brickStates.get(brick)
+    if (!state) {
+      return
+    }
 
-    if (this.bricks.countActive(true) === 0) {
+    this.score += BRICK_HIT_POINTS
+    state.health -= 1
+    if (state.health === 0) {
+      this.score += BRICK_CLEAR_BONUS
+      state.healthLabel?.destroy()
+      brick.destroy()
+    } else {
+      brick.setFillStyle(this.getBrickColor(state.health))
+      if (state.healthLabel) {
+        state.healthLabel.setText(String(state.health))
+      }
+    }
+    this.game.events.emit(SCORE_UPDATED_EVENT, this.score)
+
+    if (this.bricks.countActive(true) === 0 && !this.hasWon) {
+      this.hasWon = true
       this.isLaunched = false
       this.ballBody.setVelocity(0, 0)
       this.trajectory.clear()
@@ -117,41 +155,96 @@ export class ArcadeScene extends Phaser.Scene {
     this.boardGraphics.fillStyle(0x8190ad, 1)
     this.boardGraphics.fillRect(width / 2 - 68, 27, 136, 2)
 
-    this.bricks.clear(true, true)
-    this.ballBrickCollider?.destroy()
+    if (!this.hasCreatedBricks) {
+      this.createBricks()
+      this.hasCreatedBricks = true
+    }
+    this.positionBricks(width, height)
 
-    const columns = width < 480 ? 4 : 6
-    const rows = 3
-    const gap = 8
-    const sidePadding = Math.min(34, width * 0.08)
-    const availableWidth = Math.max(100, width - sidePadding * 2)
-    const brickWidth = (availableWidth - gap * (columns - 1)) / columns
-    const brickHeight = Math.max(14, Math.min(22, height * 0.045))
-    const gridWidth = columns * brickWidth + (columns - 1) * gap
-    const firstX = (width - gridWidth) / 2 + brickWidth / 2
-    const firstY = Math.max(72, height * 0.18)
-
-    for (let row = 0; row < rows; row += 1) {
-      for (let column = 0; column < columns; column += 1) {
-        const x = firstX + column * (brickWidth + gap)
-        const y = firstY + row * (brickHeight + gap)
-        const color = BRICK_COLORS[(row + column) % BRICK_COLORS.length]
-        const brick = this.add
-          .rectangle(x, y, brickWidth, brickHeight, color)
-          .setStrokeStyle(1, 0xffffff, 0.25)
-        this.bricks.add(brick)
-      }
+    if (!this.ballBrickCollider) {
+      this.ballBrickCollider = this.physics.add.collider(
+        this.ball,
+        this.bricks,
+        this.handleBrickHit,
+        undefined,
+        this,
+      )
     }
 
-    this.ballBrickCollider = this.physics.add.collider(
-      this.ball,
-      this.bricks,
-      this.handleBrickHit,
-      undefined,
-      this,
-    )
-
     this.resetBall()
+  }
+
+  private createBricks() {
+    this.levelConfig.layout.forEach((rowLayout, row) => {
+      for (const [column, cell] of Array.from(rowLayout).entries()) {
+        if (cell === '.') {
+          continue
+        }
+        const health = Number(cell)
+
+        const brick = this.add
+          .rectangle(0, 0, 1, 1, this.getBrickColor(health))
+          .setStrokeStyle(1, 0xffffff, 0.35)
+        const state: BrickState = { row, column, health }
+        if (health > 1) {
+          state.healthLabel = this.add
+            .text(0, 0, String(health), {
+              color: '#ffffff',
+              fontSize: '12px',
+              fontStyle: 'bold',
+            })
+            .setOrigin(0.5)
+        }
+        this.brickStates.set(brick, state)
+        this.bricks.add(brick)
+      }
+    })
+  }
+
+  private positionBricks(width: number, height: number) {
+    const gap = width < 480 ? 5 : 8
+    const sidePadding = Math.min(34, width * 0.08)
+    const availableWidth = Math.max(100, width - sidePadding * 2)
+    const brickWidth =
+      (availableWidth - gap * (BRICK_LAYOUT_COLUMNS - 1)) /
+      BRICK_LAYOUT_COLUMNS
+    const brickHeight = Math.max(12, Math.min(22, height * 0.045))
+    const firstX =
+      (width -
+        (BRICK_LAYOUT_COLUMNS * brickWidth +
+          (BRICK_LAYOUT_COLUMNS - 1) * gap)) /
+        2 +
+      brickWidth / 2
+    const firstY = Math.max(72, height * 0.18)
+
+    for (const gameObject of this.bricks.getChildren()) {
+      if (!(gameObject instanceof Phaser.GameObjects.Rectangle)) {
+        continue
+      }
+      const state = this.brickStates.get(gameObject)
+      if (!state) {
+        continue
+      }
+
+      const x = firstX + state.column * (brickWidth + gap)
+      const y = firstY + state.row * (brickHeight + gap)
+      gameObject.setPosition(x, y).setSize(brickWidth, brickHeight)
+      const body = gameObject.body
+      if (body instanceof Phaser.Physics.Arcade.StaticBody) {
+        body.updateFromGameObject()
+      }
+      state.healthLabel?.setPosition(x, y)
+    }
+  }
+
+  private getBrickColor(health: number) {
+    if (health >= 3) {
+      return 0xdc456e
+    }
+    if (health === 2) {
+      return 0xf59e0b
+    }
+    return 0x818cf8
   }
 
   private updateAim(pointer: Phaser.Input.Pointer) {
