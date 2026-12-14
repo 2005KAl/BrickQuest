@@ -64,8 +64,11 @@ Level progress is saved in browser local storage. The first level is available
 at the start; clearing all bricks unlocks the next level. The twelve levels use
 distinct layouts with increasing brick density, brick health, and ball speed.
 Stronger bricks display their remaining health; hits and clears award score.
-Gameplay supports mouse and touch aiming, a dotted trajectory preview, and
-wall bouncing.
+Each level starts with three lives. Losing the ball without hitting a brick
+costs one life. The game interface also counts each ball launch as a move;
+after all lives are lost, the player can restart the level or return to the
+level map. Gameplay supports mouse and touch aiming, a dotted trajectory
+preview, and wall bouncing.
 
 ## Checks
 

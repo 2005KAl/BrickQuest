@@ -5,6 +5,7 @@ import { GameStat } from '../components/GameStat'
 import { PhaserGame } from '../components/PhaserGame'
 import { GAME_NAME } from '../config/game'
 import { LEVELS } from '../game/levels'
+import { STARTING_LIVES } from '../game/scenes/ArcadeScene'
 import { useGameStore } from '../store/gameStore'
 
 interface GamePageProps {
@@ -13,7 +14,11 @@ interface GamePageProps {
 
 export default function GamePage({ onBack }: GamePageProps) {
   const [score, setScore] = useState(0)
+  const [lives, setLives] = useState(STARTING_LIVES)
+  const [moves, setMoves] = useState(0)
+  const [restartToken, setRestartToken] = useState(0)
   const [levelComplete, setLevelComplete] = useState(false)
+  const [gameOver, setGameOver] = useState(false)
   const isPaused = useGameStore((state) => state.isPaused)
   const togglePause = useGameStore((state) => state.togglePause)
   const reducedMotion = useGameStore((state) => state.reducedMotion)
@@ -26,6 +31,19 @@ export default function GamePage({ onBack }: GamePageProps) {
     },
     [completeLevel],
   )
+  const handleGameOver = useCallback((finalScore: number) => {
+    setScore(finalScore)
+    setLives(0)
+    setGameOver(true)
+  }, [])
+  const handleRestart = useCallback(() => {
+    setScore(0)
+    setLives(STARTING_LIVES)
+    setMoves(0)
+    setLevelComplete(false)
+    setGameOver(false)
+    setRestartToken((token) => token + 1)
+  }, [])
 
   return (
     <AppShell>
@@ -76,11 +94,21 @@ export default function GamePage({ onBack }: GamePageProps) {
                 Aim. Launch. Clear the bricks.
               </h1>
             </div>
-            <div className="w-full sm:w-40">
+            <div className="grid w-full grid-cols-3 gap-2 sm:w-auto sm:min-w-[24rem] sm:gap-3">
               <GameStat
                 accent="cyan"
                 label="Score"
                 value={score.toLocaleString()}
+              />
+              <GameStat
+                accent="lime"
+                label="Lives"
+                value={String(lives)}
+              />
+              <GameStat
+                accent="violet"
+                label="Moves"
+                value={String(moves)}
               />
             </div>
           </div>
@@ -92,8 +120,12 @@ export default function GamePage({ onBack }: GamePageProps) {
             <div className="relative overflow-hidden rounded-[1.15rem] bg-[#0b1020] sm:rounded-[1.5rem]">
               <PhaserGame
                 level={currentLevel}
+                restartToken={restartToken}
                 onLevelWon={handleLevelWon}
                 onScoreChange={setScore}
+                onLivesChange={setLives}
+                onMovesChange={setMoves}
+                onGameOver={handleGameOver}
                 paused={isPaused}
               />
               <AnimatePresence>
@@ -115,6 +147,57 @@ export default function GamePage({ onBack }: GamePageProps) {
                       <p className="mt-2 text-sm text-slate-400">
                         Resume when you’re ready.
                       </p>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+              <AnimatePresence>
+                {gameOver && (
+                  <motion.div
+                    animate={{ opacity: 1 }}
+                    className="absolute inset-0 z-30 grid place-items-center overflow-y-auto bg-slate-950/80 p-5 backdrop-blur-sm"
+                    exit={{ opacity: 0 }}
+                    initial={{ opacity: 0 }}
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="game-over-title"
+                  >
+                    <div className="w-full max-w-sm rounded-3xl border border-rose-200/20 bg-slate-900 p-6 text-center shadow-2xl sm:p-7">
+                      <p className="text-sm font-black uppercase tracking-[0.2em] text-rose-200">
+                        Out of lives
+                      </p>
+                      <h2
+                        className="mt-3 text-3xl font-black text-white"
+                        id="game-over-title"
+                      >
+                        Game Over
+                      </h2>
+                      <div className="mt-5 grid grid-cols-2 gap-3 text-left">
+                        <GameStat
+                          accent="violet"
+                          label="Level"
+                          value={String(currentLevel)}
+                        />
+                        <GameStat
+                          accent="cyan"
+                          label="Final score"
+                          value={score.toLocaleString()}
+                        />
+                      </div>
+                      <button
+                        className="mt-6 min-h-12 w-full rounded-xl bg-gradient-to-r from-amber-300 to-orange-400 px-5 font-extrabold text-orange-950 transition hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-amber-200"
+                        onClick={handleRestart}
+                        type="button"
+                      >
+                        Restart Level
+                      </button>
+                      <button
+                        className="mt-3 min-h-12 w-full rounded-xl border border-white/10 bg-white/[0.05] px-5 font-bold text-white transition hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-cyan-200"
+                        onClick={onBack}
+                        type="button"
+                      >
+                        Home
+                      </button>
                     </div>
                   </motion.div>
                 )}

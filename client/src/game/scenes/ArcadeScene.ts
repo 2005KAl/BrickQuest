@@ -8,11 +8,15 @@ import {
 export const ARCADE_SCENE_KEY = 'ArcadeScene'
 export const LEVEL_WON_EVENT = 'level-won'
 export const SCORE_UPDATED_EVENT = 'score-updated'
+export const LIVES_UPDATED_EVENT = 'lives-updated'
+export const MOVES_UPDATED_EVENT = 'moves-updated'
+export const GAME_OVER_EVENT = 'game-over'
 
 const BALL_RADIUS = 8
 const WALL_INSET = 12
 const BRICK_HIT_POINTS = 10
 const BRICK_CLEAR_BONUS = 20
+export const STARTING_LIVES = 3
 
 interface BrickState {
   row: number
@@ -38,8 +42,12 @@ export class ArcadeScene extends Phaser.Scene {
     BrickState
   >()
   private score = 0
+  private livesRemaining = STARTING_LIVES
+  private movesTaken = 0
+  private hitBrickThisLaunch = false
   private hasCreatedBricks = false
   private hasWon = false
+  private isGameOver = false
 
   constructor(level: number) {
     super({ key: ARCADE_SCENE_KEY })
@@ -68,8 +76,12 @@ export class ArcadeScene extends Phaser.Scene {
   }
 
   update() {
+    if (this.isGameOver) {
+      return
+    }
+
     if (this.isLaunched && this.ball.y > this.boardHeight + BALL_RADIUS) {
-      this.resetBall()
+      this.handleBallLoss()
     }
   }
 
@@ -78,18 +90,21 @@ export class ArcadeScene extends Phaser.Scene {
   }
 
   private readonly handlePointerMove = (pointer: Phaser.Input.Pointer) => {
-    if (!this.isLaunched) {
+    if (!this.isLaunched && !this.isGameOver && !this.hasWon) {
       this.updateAim(pointer)
     }
   }
 
   private readonly handlePointerDown = (pointer: Phaser.Input.Pointer) => {
-    if (this.isLaunched) {
+    if (this.isLaunched || this.isGameOver || this.hasWon) {
       return
     }
 
     this.updateAim(pointer)
     this.isLaunched = true
+    this.hitBrickThisLaunch = false
+    this.movesTaken += 1
+    this.game.events.emit(MOVES_UPDATED_EVENT, this.movesTaken)
     this.trajectory.clear()
     this.ballBody.setVelocity(
       this.aimDirection.x * this.levelConfig.ballSpeed,
@@ -99,6 +114,8 @@ export class ArcadeScene extends Phaser.Scene {
 
   private readonly handleBrickHit = (_ball: unknown, brick: unknown) => {
     if (
+      this.isGameOver ||
+      this.hasWon ||
       !(brick instanceof Phaser.GameObjects.Rectangle) ||
       !brick.active
     ) {
@@ -110,6 +127,7 @@ export class ArcadeScene extends Phaser.Scene {
       return
     }
 
+    this.hitBrickThisLaunch = true
     this.score += BRICK_HIT_POINTS
     state.health -= 1
     if (state.health === 0) {
@@ -245,6 +263,28 @@ export class ArcadeScene extends Phaser.Scene {
       return 0xf59e0b
     }
     return 0x818cf8
+  }
+
+  private handleBallLoss() {
+    if (!this.isLaunched || this.isGameOver || this.hasWon) {
+      return
+    }
+
+    this.isLaunched = false
+    this.ballBody.setVelocity(0, 0)
+    if (!this.hitBrickThisLaunch) {
+      this.livesRemaining = Math.max(0, this.livesRemaining - 1)
+      this.game.events.emit(LIVES_UPDATED_EVENT, this.livesRemaining)
+    }
+
+    if (this.livesRemaining === 0) {
+      this.isGameOver = true
+      this.trajectory.clear()
+      this.game.events.emit(GAME_OVER_EVENT, this.score)
+      return
+    }
+
+    this.resetBall()
   }
 
   private updateAim(pointer: Phaser.Input.Pointer) {
