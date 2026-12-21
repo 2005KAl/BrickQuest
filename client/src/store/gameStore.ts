@@ -11,6 +11,10 @@ interface GameStore {
   currentLevel: number
   highestUnlockedLevel: number
   completedLevels: number[]
+  syncProgress: (progress: {
+    highestUnlockedLevel: number
+    completedLevels: number[]
+  }) => void
   startGame: (level: number) => void
   completeLevel: (level: number) => void
   returnHome: () => void
@@ -27,6 +31,34 @@ export const useGameStore = create<GameStore>()(
       currentLevel: 1,
       highestUnlockedLevel: 1,
       completedLevels: [],
+      syncProgress: (progress) =>
+        set((state) => {
+          const remoteCompleted = progress.completedLevels.filter(
+            (level) =>
+              Number.isInteger(level) && level >= 1 && level <= LEVELS.length,
+          )
+          const completedLevels = Array.from(
+            new Set([...state.completedLevels, ...remoteCompleted]),
+          )
+          const remoteHighest =
+            Number.isInteger(progress.highestUnlockedLevel) &&
+            progress.highestUnlockedLevel >= 1 &&
+            progress.highestUnlockedLevel <= LEVELS.length
+              ? progress.highestUnlockedLevel
+              : 1
+          const completedHighest = Math.min(
+            LEVELS.length,
+            Math.max(1, ...completedLevels.map((level) => level + 1)),
+          )
+          return {
+            completedLevels,
+            highestUnlockedLevel: Math.max(
+              state.highestUnlockedLevel,
+              remoteHighest,
+              completedHighest,
+            ),
+          }
+        }),
       startGame: (level) =>
         set((state) =>
           Number.isInteger(level) &&

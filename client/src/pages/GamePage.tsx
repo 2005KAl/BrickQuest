@@ -1,11 +1,24 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { AppShell } from '../components/AppShell'
 import { GameStat } from '../components/GameStat'
 import { PhaserGame } from '../components/PhaserGame'
 import { GAME_NAME } from '../config/game'
 import { LEVELS } from '../game/levels'
-import { STARTING_LIVES } from '../game/scenes/ArcadeScene'
+import {
+  STARTING_LIVES_COUNT,
+  type ActivePowerUp,
+  type ComboState,
+  type GameNotification,
+} from '../game/scenes/ArcadeScene'
+import {
+  completeGameSession,
+  fetchScoreHistory,
+  getApiFailureMessage,
+  startGameSession,
+  type ApiScore,
+  type CompleteGameSessionInput,
+} from '../services/api/client'
 import { useGameStore } from '../store/gameStore'
 
 interface GamePageProps {
@@ -14,36 +27,179 @@ interface GamePageProps {
 
 export default function GamePage({ onBack }: GamePageProps) {
   const [score, setScore] = useState(0)
-  const [lives, setLives] = useState(STARTING_LIVES)
-  const [moves, setMoves] = useState(0)
+  const [livesRemaining, setLivesRemaining] = useState(STARTING_LIVES_COUNT)
+  const [movesPlayed, setMovesPlayed] = useState(0)
+  const [syncNotice, setSyncNotice] = useState('')
+  const [scoreHistory, setScoreHistory] = useState<ApiScore[]>([])
+  const [scoreHistoryLoading, setScoreHistoryLoading] = useState(false)
   const [restartToken, setRestartToken] = useState(0)
   const [levelComplete, setLevelComplete] = useState(false)
   const [gameOver, setGameOver] = useState(false)
+  const [combo, setCombo] = useState<ComboState>({ count: 0, multiplier: 1 })
+  const [activePowerUps, setActivePowerUps] = useState<ActivePowerUp[]>([])
+  const [notification, setNotification] = useState<GameNotification | null>(
+    null,
+  )
+  const telemetryRef = useRef({
+    score: 0,
+    livesRemaining: STARTING_LIVES_COUNT,
+    movesPlayed: 0,
+    combo: { count: 0, multiplier: 1 },
+    maxComboMultiplier: 1,
+  })
+  const sessionIdRef = useRef<string | null>(null)
+  const pendingCompletionRef = useRef<CompleteGameSessionInput | null>(null)
   const isPaused = useGameStore((state) => state.isPaused)
   const togglePause = useGameStore((state) => state.togglePause)
   const reducedMotion = useGameStore((state) => state.reducedMotion)
   const currentLevel = useGameStore((state) => state.currentLevel)
   const completeLevel = useGameStore((state) => state.completeLevel)
+  const saveSessionResult = useCallback(
+    (sessionId: string, result: CompleteGameSessionInput) => {
+      void completeGameSession(sessionId, result)
+        .then(() => fetchScoreHistory())
+        .then((scores) => setScoreHistory(scores))
+        .catch((error: unknown) => {
+          setSyncNotice(getApiFailureMessage(error))
+        })
+    },
+    [],
+  )
+  const finishSession = useCallback(
+    (status: CompleteGameSessionInput['status']) => {
+      const { score: finalScore, livesRemaining: lives, movesPlayed: moves, combo, maxComboMultiplier } =
+        telemetryRef.current
+      const result: CompleteGameSessionInput = {
+        status,
+        score: finalScore,
+        movesPlayed: moves,
+        livesRemaining: lives,
+        comboCount: combo.count,
+        comboMultiplier: combo.multiplier,
+        maxComboMultiplier,
+      }
+      const sessionId = sessionIdRef.current
+      if (sessionId) {
+        saveSessionResult(sessionId, result)
+      } else {
+        pendingCompletionRef.current = result
+      }
+    },
+    [saveSessionResult],
+  )
+  const handleScoreChange = useCallback((nextScore: number) => {
+    telemetryRef.current.score = nextScore
+    setScore(nextScore)
+  }, [])
+  const handleMovesChange = useCallback((nextMoves: number) => {
+    telemetryRef.current.movesPlayed = nextMoves
+    setMovesPlayed(nextMoves)
+  }, [])
+  const handleLivesChange = useCallback((nextLives: number) => {
+    telemetryRef.current.livesRemaining = nextLives
+    setLivesRemaining(nextLives)
+  }, [])
   const handleLevelWon = useCallback(
     (level: number) => {
       completeLevel(level)
       setLevelComplete(true)
+      finishSession('completed')
     },
-    [completeLevel],
+    [completeLevel, finishSession],
   )
   const handleGameOver = useCallback((finalScore: number) => {
+    telemetryRef.current.score = finalScore
     setScore(finalScore)
-    setLives(0)
     setGameOver(true)
+    finishSession('game_over')
+  }, [finishSession])
+  const handleComboChange = useCallback((nextCombo: ComboState) => {
+    telemetryRef.current.combo = nextCombo
+    telemetryRef.current.maxComboMultiplier = Math.max(
+      telemetryRef.current.maxComboMultiplier,
+      nextCombo.multiplier,
+    )
+    setCombo(nextCombo)
   }, [])
+  const handleActivePowerUpsChange = useCallback(
+    (powerUps: ActivePowerUp[]) => {
+      setActivePowerUps(powerUps)
+    },
+    [],
+  )
+  const handleNotification = useCallback(
+    (nextNotification: GameNotification) => {
+      setNotification(nextNotification)
+    },
+    [],
+  )
   const handleRestart = useCallback(() => {
+    telemetryRef.current = {
+      score: 0,
+      livesRemaining: STARTING_LIVES_COUNT,
+      movesPlayed: 0,
+      combo: { count: 0, multiplier: 1 },
+      maxComboMultiplier: 1,
+    }
+    sessionIdRef.current = null
+    pendingCompletionRef.current = null
     setScore(0)
-    setLives(STARTING_LIVES)
-    setMoves(0)
+    setLivesRemaining(STARTING_LIVES_COUNT)
+    setMovesPlayed(0)
+    setCombo({ count: 0, multiplier: 1 })
+    setActivePowerUps([])
+    setNotification(null)
+    setSyncNotice('')
     setLevelComplete(false)
     setGameOver(false)
     setRestartToken((token) => token + 1)
   }, [])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    sessionIdRef.current = null
+    pendingCompletionRef.current = null
+    startGameSession(currentLevel, controller.signal)
+      .then((session) => {
+        if (controller.signal.aborted) {
+          return
+        }
+        sessionIdRef.current = session.sessionId
+        const pending = pendingCompletionRef.current
+        if (pending) {
+          saveSessionResult(session.sessionId, pending)
+          pendingCompletionRef.current = null
+        }
+        setScoreHistoryLoading(true)
+        return fetchScoreHistory(5, controller.signal)
+          .then((scores) => {
+            if (!controller.signal.aborted) {
+              setScoreHistory(scores)
+            }
+          })
+          .catch((error: unknown) => {
+            if (!controller.signal.aborted) {
+              setSyncNotice(getApiFailureMessage(error))
+            }
+          })
+          .finally(() => setScoreHistoryLoading(false))
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setSyncNotice(getApiFailureMessage(error))
+        }
+      })
+    return () => controller.abort()
+  }, [currentLevel, restartToken, saveSessionResult])
+
+  useEffect(() => {
+    if (!notification) {
+      return
+    }
+
+    const timeout = window.setTimeout(() => setNotification(null), 2200)
+    return () => window.clearTimeout(timeout)
+  }, [notification])
 
   return (
     <AppShell>
@@ -94,24 +250,113 @@ export default function GamePage({ onBack }: GamePageProps) {
                 Aim. Launch. Clear the bricks.
               </h1>
             </div>
-            <div className="grid w-full grid-cols-3 gap-2 sm:w-auto sm:min-w-[24rem] sm:gap-3">
+            <div className="grid w-full grid-cols-2 gap-2 sm:w-auto sm:min-w-[44rem] sm:grid-cols-5 sm:gap-3">
               <GameStat
                 accent="cyan"
                 label="Score"
                 value={score.toLocaleString()}
               />
+              <div
+                aria-label={`Lives: ${livesRemaining}`}
+                className="rounded-2xl border border-white/[0.08] bg-white/[0.025] px-3 py-3.5 sm:px-5 sm:py-4"
+              >
+                <p className="text-[9px] font-bold uppercase tracking-[0.18em] text-slate-500 sm:text-[10px]">
+                  Lives
+                </p>
+                <p className="mt-1 flex items-center gap-1 text-xl font-black tabular-nums tracking-wide text-rose-200 sm:text-2xl">
+                  <span aria-hidden="true" className="tracking-[0.08em]">
+                    {'♥'.repeat(livesRemaining)}
+                  </span>
+                  <span>{livesRemaining}</span>
+                </p>
+              </div>
               <GameStat
                 accent="lime"
-                label="Lives"
-                value={String(lives)}
+                label="Moves"
+                value={String(movesPlayed)}
               />
               <GameStat
                 accent="violet"
-                label="Moves"
-                value={String(moves)}
+                label="Combo"
+                value={String(combo.count)}
+              />
+              <GameStat
+                accent="cyan"
+                label="Multiplier"
+                value={`${combo.multiplier}x`}
               />
             </div>
           </div>
+
+          {syncNotice && (
+            <p
+              aria-live="polite"
+              className="mb-4 rounded-xl border border-amber-200/15 bg-amber-200/[0.05] px-4 py-2 text-xs text-amber-100/80"
+              role="status"
+            >
+              {syncNotice} The game continues with local progress.
+            </p>
+          )}
+
+          {scoreHistoryLoading && (
+            <p aria-live="polite" className="sr-only">
+              Loading recent scores.
+            </p>
+          )}
+          {scoreHistory.length > 0 && (
+            <section
+              aria-label="Recent scores"
+              className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400"
+            >
+              <span className="font-bold uppercase tracking-wider text-slate-500">
+                Recent scores
+              </span>
+              {scoreHistory.map((entry) => (
+                <span key={entry.sessionId}>
+                  Level {entry.levelNumber}: {entry.score.toLocaleString()}
+                </span>
+              ))}
+            </section>
+          )}
+
+          <AnimatePresence initial={false}>
+            {activePowerUps.length > 0 && (
+              <motion.div
+                animate={{ opacity: 1, y: 0 }}
+                aria-label="Active power-ups"
+                className="mb-3 flex flex-wrap gap-2"
+                exit={{ opacity: 0, y: reducedMotion ? 0 : -4 }}
+                initial={reducedMotion ? false : { opacity: 0, y: -4 }}
+                transition={{ duration: reducedMotion ? 0 : 0.18 }}
+              >
+                {activePowerUps.map((powerUp) => (
+                  <span
+                    className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.05] px-3 py-1.5 text-xs font-bold text-white"
+                    key={powerUp.type}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`h-2 w-2 rounded-full ${
+                        powerUp.type === 'multi-ball'
+                          ? 'bg-sky-400'
+                          : powerUp.type === 'score-booster'
+                            ? 'bg-pink-400'
+                            : powerUp.type === 'extra-life'
+                              ? 'bg-lime-400'
+                              : 'bg-violet-400'
+                      }`}
+                    />
+                    {getPowerUpName(powerUp.type)}
+                    {powerUp.remainingMs !== null
+                      ? ` · ${Math.ceil(powerUp.remainingMs / 1000)}s`
+                      : powerUp.ballCount
+                        ? ` · ${powerUp.ballCount} balls`
+                        : ''}
+                  </span>
+                ))}
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           <section
             aria-label="Brick breaker game board"
@@ -121,13 +366,43 @@ export default function GamePage({ onBack }: GamePageProps) {
               <PhaserGame
                 level={currentLevel}
                 restartToken={restartToken}
+                reducedMotion={reducedMotion}
                 onLevelWon={handleLevelWon}
-                onScoreChange={setScore}
-                onLivesChange={setLives}
-                onMovesChange={setMoves}
+                onScoreChange={handleScoreChange}
+                onMovesChange={handleMovesChange}
+                onLivesChange={handleLivesChange}
+                onComboChange={handleComboChange}
+                onActivePowerUpsChange={handleActivePowerUpsChange}
+                onNotification={handleNotification}
                 onGameOver={handleGameOver}
                 paused={isPaused}
               />
+              <AnimatePresence>
+                {notification && (
+                  <motion.div
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    aria-live="polite"
+                    className={`pointer-events-none absolute left-1/2 top-4 z-20 -translate-x-1/2 rounded-full border px-4 py-2 text-center text-xs font-black shadow-xl sm:text-sm ${
+                      notification.kind === 'combo'
+                        ? 'border-amber-200/30 bg-amber-300 text-amber-950'
+                        : notification.kind === 'bonus'
+                          ? 'border-lime-200/30 bg-lime-300 text-lime-950'
+                          : 'border-cyan-200/30 bg-cyan-200 text-cyan-950'
+                    }`}
+                    exit={{ opacity: 0, y: reducedMotion ? 0 : -8 }}
+                    initial={
+                      reducedMotion
+                        ? false
+                        : { opacity: 0, y: -8, scale: 0.95 }
+                    }
+                    key={notification.id}
+                    role="status"
+                    transition={{ duration: reducedMotion ? 0 : 0.2 }}
+                  >
+                    {notification.message}
+                  </motion.div>
+                )}
+              </AnimatePresence>
               <AnimatePresence>
                 {isPaused && (
                   <motion.div
@@ -172,11 +447,16 @@ export default function GamePage({ onBack }: GamePageProps) {
                       >
                         Game Over
                       </h2>
-                      <div className="mt-5 grid grid-cols-2 gap-3 text-left">
+                      <div className="mt-5 grid grid-cols-3 gap-3 text-left">
                         <GameStat
                           accent="violet"
                           label="Level"
                           value={String(currentLevel)}
+                        />
+                        <GameStat
+                          accent="lime"
+                          label="Moves"
+                          value={String(movesPlayed)}
                         />
                         <GameStat
                           accent="cyan"
@@ -256,6 +536,19 @@ export default function GamePage({ onBack }: GamePageProps) {
       </motion.div>
     </AppShell>
   )
+}
+
+function getPowerUpName(type: ActivePowerUp['type']) {
+  switch (type) {
+    case 'multi-ball':
+      return 'Multi-Ball'
+    case 'score-booster':
+      return 'Score Booster'
+    case 'slow-motion':
+      return 'Slow Motion'
+    case 'extra-life':
+      return 'Extra Life'
+  }
 }
 
 function BackIcon() {

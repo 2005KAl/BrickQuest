@@ -1,8 +1,12 @@
 import { AnimatePresence, motion } from 'framer-motion'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { AppShell } from '../components/AppShell'
 import { GAME_NAME } from '../config/game'
 import { LEVELS } from '../game/levels'
+import {
+  fetchPlayerProgress,
+  getApiFailureMessage,
+} from '../services/api/client'
 import { useGameStore } from '../store/gameStore'
 
 interface HomePageProps {
@@ -16,6 +20,10 @@ const getMapColumn = (index: number) => {
 
 export function HomePage({ onPlay }: HomePageProps) {
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [progressSync, setProgressSync] = useState<
+    'loading' | 'synced' | 'offline'
+  >('loading')
+  const [progressSyncMessage, setProgressSyncMessage] = useState('')
   const reducedMotion = useGameStore((state) => state.reducedMotion)
   const toggleReducedMotion = useGameStore(
     (state) => state.toggleReducedMotion,
@@ -24,6 +32,23 @@ export function HomePage({ onPlay }: HomePageProps) {
     (state) => state.highestUnlockedLevel,
   )
   const completedLevels = useGameStore((state) => state.completedLevels)
+  const syncProgress = useGameStore((state) => state.syncProgress)
+  useEffect(() => {
+    const controller = new AbortController()
+    fetchPlayerProgress(controller.signal)
+      .then((progress) => {
+        syncProgress(progress)
+        setProgressSync('synced')
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) {
+          return
+        }
+        setProgressSyncMessage(getApiFailureMessage(error))
+        setProgressSync('offline')
+      })
+    return () => controller.abort()
+  }, [syncProgress])
   const mapPath = LEVELS.map((_, index) => {
     const column = getMapColumn(index)
     const row = Math.floor(index / 3)
@@ -69,6 +94,25 @@ export function HomePage({ onPlay }: HomePageProps) {
             <p className="mt-2 text-sm font-semibold text-slate-400">
               {completedLevels.length} of {LEVELS.length} levels cleared
             </p>
+            {progressSync === 'loading' && (
+              <p aria-live="polite" className="mt-2 text-xs text-slate-500">
+                Syncing saved progress…
+              </p>
+            )}
+            {progressSync === 'offline' && (
+              <p
+                aria-live="polite"
+                className="mt-2 text-xs text-amber-200/80"
+                role="status"
+              >
+                {progressSyncMessage} Progress remains saved on this device.
+              </p>
+            )}
+            {progressSync === 'synced' && (
+              <p aria-live="polite" className="sr-only">
+                Saved progress synced.
+              </p>
+            )}
           </div>
 
           <div className="relative mx-auto mt-8 max-w-xl overflow-hidden rounded-[2rem] border border-white/10 bg-slate-950/45 px-4 py-6 shadow-[0_25px_80px_-35px_rgba(251,146,60,0.3)] sm:mt-10 sm:px-8 sm:py-9">

@@ -8,4 +8,5 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 
 export const config = {
   port,
+  mongoUri: process.env.MONGODB_URI?.trim() || undefined,
 }

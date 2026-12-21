@@ -8,15 +8,49 @@ import {
 export const ARCADE_SCENE_KEY = 'ArcadeScene'
 export const LEVEL_WON_EVENT = 'level-won'
 export const SCORE_UPDATED_EVENT = 'score-updated'
-export const LIVES_UPDATED_EVENT = 'lives-updated'
 export const MOVES_UPDATED_EVENT = 'moves-updated'
+export const LIVES_UPDATED_EVENT = 'lives-updated'
 export const GAME_OVER_EVENT = 'game-over'
+export const COMBO_UPDATED_EVENT = 'combo-updated'
+export const ACTIVE_POWER_UPS_UPDATED_EVENT = 'active-power-ups-updated'
+export const NOTIFICATION_EVENT = 'game-notification'
 
 const BALL_RADIUS = 8
 const WALL_INSET = 12
 const BRICK_HIT_POINTS = 10
 const BRICK_CLEAR_BONUS = 20
-export const STARTING_LIVES = 3
+const POWER_UP_DROP_CHANCE = 0.16
+const POWER_UP_DURATION_MS = 10_000
+const SLOW_MOTION_DURATION_MS = 8_000
+const SLOW_MOTION_FACTOR = 0.65
+const MAX_COMBO_MULTIPLIER = 5
+const MAX_ACTIVE_BALLS = 8
+const STARTING_LIVES = 3
+
+export type PowerUpType =
+  | 'multi-ball'
+  | 'score-booster'
+  | 'slow-motion'
+  | 'extra-life'
+
+export type TemporaryPowerUpType = 'score-booster' | 'slow-motion'
+
+export interface ComboState {
+  count: number
+  multiplier: number
+}
+
+export interface ActivePowerUp {
+  type: PowerUpType
+  remainingMs: number | null
+  ballCount?: number
+}
+
+export interface GameNotification {
+  id: number
+  message: string
+  kind: 'combo' | 'power-up' | 'bonus'
+}
 
 interface BrickState {
   row: number
@@ -25,47 +59,89 @@ interface BrickState {
   healthLabel?: Phaser.GameObjects.Text
 }
 
+interface PowerUpDrop {
+  object: Phaser.GameObjects.Arc
+  label: Phaser.GameObjects.Text
+  type: PowerUpType
+}
+
+interface TimedPowerUp {
+  expiresAt: number
+  timer: Phaser.Time.TimerEvent
+}
+
+interface BallTrail {
+  points: Phaser.Math.Vector2[]
+}
+
+type BallLifecycle = 'READY' | 'IN_FLIGHT' | 'RESETTING' | 'GAME_OVER' | 'LEVEL_WON'
+
+const POWER_UP_PRESENTATION: Record<
+  PowerUpType,
+  { color: number; label: string; name: string }
+> = {
+  'multi-ball': { color: 0x38bdf8, label: 'x3', name: 'Multi-Ball' },
+  'score-booster': { color: 0xf472b6, label: '2x', name: 'Score Booster' },
+  'slow-motion': { color: 0xa78bfa, label: 'S', name: 'Slow Motion' },
+  'extra-life': { color: 0xa3e635, label: '+1', name: 'Extra Life' },
+}
+
+export const STARTING_LIVES_COUNT = STARTING_LIVES
+
 export class ArcadeScene extends Phaser.Scene {
   private bricks!: Phaser.Physics.Arcade.StaticGroup
+  private balls!: Phaser.Physics.Arcade.Group
+  private powerUpGroup!: Phaser.Physics.Arcade.Group
   private ball!: Phaser.GameObjects.Arc
-  private ballBody!: Phaser.Physics.Arcade.Body
   private boardGraphics!: Phaser.GameObjects.Graphics
   private trajectory!: Phaser.GameObjects.Graphics
+  private trailGraphics!: Phaser.GameObjects.Graphics
   private ballBrickCollider?: Phaser.Physics.Arcade.Collider
-  private isLaunched = false
+  private ballPowerUpOverlap?: Phaser.Physics.Arcade.Collider
+  private ballLifecycle: BallLifecycle = 'READY'
   private aimDirection = new Phaser.Math.Vector2(0, -1)
   private boardWidth = 0
   private boardHeight = 0
   private readonly levelConfig: LevelConfig
+  private readonly reducedMotion: boolean
   private readonly brickStates = new WeakMap<
     Phaser.GameObjects.GameObject,
     BrickState
   >()
+  private readonly activeBalls = new Set<Phaser.GameObjects.Arc>()
+  private readonly ballTrails = new Map<Phaser.GameObjects.Arc, BallTrail>()
+  private readonly powerUpDrops = new Map<
+    Phaser.GameObjects.Arc,
+    PowerUpDrop
+  >()
+  private readonly timedPowerUps = new Map<
+    TemporaryPowerUpType,
+    TimedPowerUp
+  >()
+  private readonly transientTimers = new Set<Phaser.Time.TimerEvent>()
   private score = 0
   private livesRemaining = STARTING_LIVES
-  private movesTaken = 0
-  private hitBrickThisLaunch = false
+  private movesPlayed = 0
+  private comboCount = 0
   private hasCreatedBricks = false
-  private hasWon = false
-  private isGameOver = false
+  private nextNotificationId = 0
+  private lastPowerUpUiUpdate = 0
 
-  constructor(level: number) {
+  constructor(level: number, reducedMotion = false) {
     super({ key: ARCADE_SCENE_KEY })
     this.levelConfig = getLevelConfig(level)
+    this.reducedMotion = reducedMotion
   }
 
   create() {
     this.cameras.main.setBackgroundColor('#0b1020')
     this.bricks = this.physics.add.staticGroup()
-    this.ball = this.add.circle(0, 0, BALL_RADIUS, 0xe0fbff)
-    this.physics.add.existing(this.ball)
-    this.ballBody = this.ball.body as Phaser.Physics.Arcade.Body
-    this.ballBody.setCircle(BALL_RADIUS)
-    this.ballBody.setBounce(1)
-    this.ballBody.setCollideWorldBounds(true)
-    this.ballBody.setAllowGravity(false)
-    this.boardGraphics = this.add.graphics()
-    this.trajectory = this.add.graphics()
+    this.balls = this.physics.add.group()
+    this.powerUpGroup = this.physics.add.group()
+    this.boardGraphics = this.add.graphics().setDepth(0)
+    this.trailGraphics = this.add.graphics().setDepth(1)
+    this.trajectory = this.add.graphics().setDepth(2)
+    this.ball = this.createBall(0, 0)
 
     this.scale.on(Phaser.Scale.Events.RESIZE, this.handleResize, this)
     this.input.on(Phaser.Input.Events.POINTER_MOVE, this.handlePointerMove, this)
@@ -76,13 +152,15 @@ export class ArcadeScene extends Phaser.Scene {
   }
 
   update() {
-    if (this.isGameOver) {
+    if (this.ballLifecycle === 'GAME_OVER' || this.ballLifecycle === 'LEVEL_WON') {
       return
     }
 
-    if (this.isLaunched && this.ball.y > this.boardHeight + BALL_RADIUS) {
-      this.handleBallLoss()
-    }
+    this.removeFallenBalls()
+    this.removeMissedPowerUps()
+    this.updateBallTrails()
+    this.updatePowerUpLabels()
+    this.updatePowerUpTimers()
   }
 
   private readonly handleResize = (gameSize: Phaser.Structs.Size) => {
@@ -90,65 +168,135 @@ export class ArcadeScene extends Phaser.Scene {
   }
 
   private readonly handlePointerMove = (pointer: Phaser.Input.Pointer) => {
-    if (!this.isLaunched && !this.isGameOver && !this.hasWon) {
+    if (this.ballLifecycle === 'READY') {
       this.updateAim(pointer)
     }
   }
 
   private readonly handlePointerDown = (pointer: Phaser.Input.Pointer) => {
-    if (this.isLaunched || this.isGameOver || this.hasWon) {
+    if (this.ballLifecycle !== 'READY') {
       return
     }
 
     this.updateAim(pointer)
-    this.isLaunched = true
-    this.hitBrickThisLaunch = false
-    this.movesTaken += 1
-    this.game.events.emit(MOVES_UPDATED_EVENT, this.movesTaken)
+    this.ballLifecycle = 'IN_FLIGHT'
     this.trajectory.clear()
-    this.ballBody.setVelocity(
-      this.aimDirection.x * this.levelConfig.ballSpeed,
-      this.aimDirection.y * this.levelConfig.ballSpeed,
-    )
+    this.ball.setVisible(true).setActive(true)
+    const body = this.ball.body
+    if (body instanceof Phaser.Physics.Arcade.Body) {
+      body.enable = true
+    }
+    this.movesPlayed += 1
+    this.game.events.emit(MOVES_UPDATED_EVENT, this.movesPlayed)
+    this.setBallVelocity(this.ball, this.aimDirection)
   }
 
-  private readonly handleBrickHit = (_ball: unknown, brick: unknown) => {
+  private readonly handleBrickHit = (
+    ballObject:
+      | Phaser.Types.Physics.Arcade.GameObjectWithBody
+      | Phaser.Physics.Arcade.Body
+      | Phaser.Physics.Arcade.StaticBody
+      | Phaser.Tilemaps.Tile,
+    brickObject:
+      | Phaser.Types.Physics.Arcade.GameObjectWithBody
+      | Phaser.Physics.Arcade.Body
+      | Phaser.Physics.Arcade.StaticBody
+      | Phaser.Tilemaps.Tile,
+  ) => {
     if (
-      this.isGameOver ||
-      this.hasWon ||
-      !(brick instanceof Phaser.GameObjects.Rectangle) ||
-      !brick.active
+      this.ballLifecycle === 'GAME_OVER' ||
+      this.ballLifecycle === 'LEVEL_WON' ||
+      !(ballObject instanceof Phaser.GameObjects.Arc) ||
+      !(brickObject instanceof Phaser.GameObjects.Rectangle) ||
+      !brickObject.active
     ) {
       return
     }
 
-    const state = this.brickStates.get(brick)
+    const state = this.brickStates.get(brickObject)
     if (!state) {
       return
     }
 
-    this.hitBrickThisLaunch = true
-    this.score += BRICK_HIT_POINTS
-    state.health -= 1
-    if (state.health === 0) {
-      this.score += BRICK_CLEAR_BONUS
-      state.healthLabel?.destroy()
-      brick.destroy()
-    } else {
-      brick.setFillStyle(this.getBrickColor(state.health))
-      if (state.healthLabel) {
-        state.healthLabel.setText(String(state.health))
-      }
-    }
-    this.game.events.emit(SCORE_UPDATED_EVENT, this.score)
+    this.comboCount += 1
+    const comboMultiplier = Math.min(
+      MAX_COMBO_MULTIPLIER,
+      Math.max(1, this.comboCount),
+    )
+    this.game.events.emit(COMBO_UPDATED_EVENT, {
+      count: this.comboCount,
+      multiplier: comboMultiplier,
+    } satisfies ComboState)
 
-    if (this.bricks.countActive(true) === 0 && !this.hasWon) {
-      this.hasWon = true
-      this.isLaunched = false
-      this.ballBody.setVelocity(0, 0)
-      this.trajectory.clear()
-      this.game.events.emit(LEVEL_WON_EVENT)
+    if (comboMultiplier > 1 && this.comboCount === comboMultiplier) {
+      this.notify(`Combo x${comboMultiplier}!`, 'combo')
     }
+
+    state.health -= 1
+    const brickDestroyed = state.health === 0
+    let pointsEarned = BRICK_HIT_POINTS
+
+    if (brickDestroyed) {
+      pointsEarned += BRICK_CLEAR_BONUS
+      state.healthLabel?.destroy()
+      this.createBrickBurst(
+        brickObject,
+        this.getBrickColor(state.health + 1),
+      )
+      const { x, y } = brickObject
+      brickObject.destroy()
+      this.spawnPowerUp(x, y)
+    } else {
+      brickObject.setFillStyle(this.getBrickColor(state.health))
+      state.healthLabel?.setText(String(state.health))
+    }
+
+    const scoreMultiplier = this.isPowerUpActive('score-booster') ? 2 : 1
+    pointsEarned *= comboMultiplier * scoreMultiplier
+    this.score += pointsEarned
+    this.game.events.emit(SCORE_UPDATED_EVENT, this.score)
+    this.showScorePopup(ballObject.x, ballObject.y, pointsEarned)
+
+    if (brickDestroyed && pointsEarned > BRICK_HIT_POINTS * comboMultiplier) {
+      this.notify(
+        `Brick cleared +${BRICK_CLEAR_BONUS * comboMultiplier * scoreMultiplier}`,
+        'bonus',
+      )
+    }
+
+    if (this.bricks.countActive(true) === 0) {
+      this.handleLevelWon()
+    }
+  }
+
+  private readonly handlePowerUpCollected = (
+    ballObject:
+      | Phaser.Types.Physics.Arcade.GameObjectWithBody
+      | Phaser.Physics.Arcade.Body
+      | Phaser.Physics.Arcade.StaticBody
+      | Phaser.Tilemaps.Tile,
+    powerUpObject:
+      | Phaser.Types.Physics.Arcade.GameObjectWithBody
+      | Phaser.Physics.Arcade.Body
+      | Phaser.Physics.Arcade.StaticBody
+      | Phaser.Tilemaps.Tile,
+  ) => {
+    if (
+      !(ballObject instanceof Phaser.GameObjects.Arc) ||
+      !(powerUpObject instanceof Phaser.GameObjects.Arc)
+    ) {
+      return
+    }
+
+    const drop = this.powerUpDrops.get(powerUpObject)
+    if (!drop || !drop.object.active) {
+      return
+    }
+
+    const { x, y } = drop.object
+    this.destroyPowerUpDrop(drop)
+    this.createCollectionEffect(x, y, drop.type)
+    this.activatePowerUp(drop.type, ballObject)
   }
 
   private drawBoard(width: number, height: number) {
@@ -181,15 +329,24 @@ export class ArcadeScene extends Phaser.Scene {
 
     if (!this.ballBrickCollider) {
       this.ballBrickCollider = this.physics.add.collider(
-        this.ball,
+        this.balls,
         this.bricks,
         this.handleBrickHit,
         undefined,
         this,
       )
+      this.ballPowerUpOverlap = this.physics.add.overlap(
+        this.balls,
+        this.powerUpGroup,
+        this.handlePowerUpCollected,
+        undefined,
+        this,
+      )
     }
 
-    this.resetBall()
+    if (this.ballLifecycle === 'READY') {
+      this.resetBall()
+    }
   }
 
   private createBricks() {
@@ -202,6 +359,7 @@ export class ArcadeScene extends Phaser.Scene {
 
         const brick = this.add
           .rectangle(0, 0, 1, 1, this.getBrickColor(health))
+          .setDepth(3)
           .setStrokeStyle(1, 0xffffff, 0.35)
         const state: BrickState = { row, column, health }
         if (health > 1) {
@@ -211,6 +369,7 @@ export class ArcadeScene extends Phaser.Scene {
               fontSize: '12px',
               fontStyle: 'bold',
             })
+            .setDepth(4)
             .setOrigin(0.5)
         }
         this.brickStates.set(brick, state)
@@ -255,6 +414,36 @@ export class ArcadeScene extends Phaser.Scene {
     }
   }
 
+  private createBall(x: number, y: number) {
+    const ball = this.add.circle(x, y, BALL_RADIUS, 0xe0fbff).setDepth(5)
+    this.physics.add.existing(ball)
+    const body = ball.body
+    if (!(body instanceof Phaser.Physics.Arcade.Body)) {
+      throw new Error('Arcade physics did not create a ball body.')
+    }
+    this.balls.add(ball)
+    body.setCircle(BALL_RADIUS)
+    body.setBounce(1)
+    body.setCollideWorldBounds(true)
+    body.setAllowGravity(false)
+    body.setMaxVelocity(this.levelConfig.ballSpeed * 1.5)
+    this.activeBalls.add(ball)
+    this.ballTrails.set(ball, { points: [] })
+    return ball
+  }
+
+  private setBallVelocity(
+    ball: Phaser.GameObjects.Arc,
+    direction: Phaser.Math.Vector2,
+  ) {
+    const body = ball.body
+    if (!(body instanceof Phaser.Physics.Arcade.Body)) {
+      return
+    }
+    const speed = this.levelConfig.ballSpeed * this.getBallSpeedFactor()
+    body.setVelocity(direction.x * speed, direction.y * speed)
+  }
+
   private getBrickColor(health: number) {
     if (health >= 3) {
       return 0xdc456e
@@ -265,26 +454,101 @@ export class ArcadeScene extends Phaser.Scene {
     return 0x818cf8
   }
 
-  private handleBallLoss() {
-    if (!this.isLaunched || this.isGameOver || this.hasWon) {
+  private removeFallenBalls() {
+    if (this.ballLifecycle !== 'IN_FLIGHT') {
       return
     }
 
-    this.isLaunched = false
-    this.ballBody.setVelocity(0, 0)
-    if (!this.hitBrickThisLaunch) {
-      this.livesRemaining = Math.max(0, this.livesRemaining - 1)
-      this.game.events.emit(LIVES_UPDATED_EVENT, this.livesRemaining)
+    for (const ball of this.activeBalls) {
+      if (ball.y > this.boardHeight + BALL_RADIUS) {
+        this.resetCombo()
+        this.removeBall(ball)
+      }
     }
 
+    if (this.activeBalls.size === 0) {
+      this.handleBallGroupLost()
+    }
+  }
+
+  private removeBall(ball: Phaser.GameObjects.Arc) {
+    this.activeBalls.delete(ball)
+    this.ballTrails.delete(ball)
+    if (ball === this.ball) {
+      const body = ball.body
+      if (body instanceof Phaser.Physics.Arcade.Body) {
+        body.setVelocity(0, 0)
+        body.enable = false
+      }
+      ball.setVisible(false).setActive(false)
+    } else {
+      this.balls.remove(ball, false, false)
+      ball.destroy()
+    }
+    this.publishActivePowerUps()
+  }
+
+  private handleBallGroupLost() {
+    if (this.ballLifecycle !== 'IN_FLIGHT') {
+      return
+    }
+
+    this.ballLifecycle = 'RESETTING'
+    this.livesRemaining = Math.max(0, this.livesRemaining - 1)
+    this.game.events.emit(LIVES_UPDATED_EVENT, this.livesRemaining)
+
     if (this.livesRemaining === 0) {
-      this.isGameOver = true
+      this.resetBall()
+      this.ballLifecycle = 'GAME_OVER'
       this.trajectory.clear()
+      this.clearTemporaryPowerUps()
+      this.clearPowerUpDrops()
       this.game.events.emit(GAME_OVER_EVENT, this.score)
       return
     }
 
     this.resetBall()
+  }
+
+  private handleLevelWon() {
+    this.ballLifecycle = 'LEVEL_WON'
+    this.trajectory.clear()
+    for (const ball of [...this.activeBalls]) {
+      this.removeBall(ball)
+    }
+    this.clearTemporaryPowerUps()
+    this.clearPowerUpDrops()
+    if (!this.reducedMotion) {
+      this.cameras.main.flash(220, 251, 191, 36, false)
+    }
+    this.game.events.emit(LEVEL_WON_EVENT)
+  }
+
+  private resetBall() {
+    this.ballLifecycle = 'RESETTING'
+    for (const activeBall of [...this.activeBalls]) {
+      if (activeBall !== this.ball) {
+        this.removeBall(activeBall)
+      }
+    }
+
+    const x = this.boardWidth / 2
+    const y = this.boardHeight - 42
+    const body = this.ball.body
+    if (!(body instanceof Phaser.Physics.Arcade.Body)) {
+      throw new Error('Primary ball lost its Arcade physics body.')
+    }
+    body.setVelocity(0, 0)
+    body.enable = false
+    this.ball.setPosition(x, y).setVisible(true).setActive(true)
+    body.reset(x, y)
+    body.enable = false
+    this.activeBalls.add(this.ball)
+    this.ballTrails.set(this.ball, { points: [] })
+    this.aimDirection.set(0, -1)
+    this.ballLifecycle = 'READY'
+    this.drawTrajectory()
+    this.publishActivePowerUps()
   }
 
   private updateAim(pointer: Phaser.Input.Pointer) {
@@ -307,7 +571,10 @@ export class ArcadeScene extends Phaser.Scene {
       x += directionX * 14
       y += directionY * 14
 
-      if (x < WALL_INSET + BALL_RADIUS || x > this.boardWidth - WALL_INSET - BALL_RADIUS) {
+      if (
+        x < WALL_INSET + BALL_RADIUS ||
+        x > this.boardWidth - WALL_INSET - BALL_RADIUS
+      ) {
         directionX *= -1
         x = Phaser.Math.Clamp(
           x,
@@ -327,12 +594,352 @@ export class ArcadeScene extends Phaser.Scene {
     }
   }
 
-  private resetBall() {
-    this.isLaunched = false
-    this.ballBody.setVelocity(0, 0)
-    this.ball.setPosition(this.boardWidth / 2, this.boardHeight - 42)
-    this.aimDirection.set(0, -1)
-    this.drawTrajectory()
+  private spawnPowerUp(x: number, y: number) {
+    if (Math.random() >= POWER_UP_DROP_CHANCE) {
+      return
+    }
+
+    const types = Object.keys(POWER_UP_PRESENTATION) as PowerUpType[]
+    const type = Phaser.Utils.Array.GetRandom(types)
+    const presentation = POWER_UP_PRESENTATION[type]
+    const object = this.add
+      .circle(x, y, 12, presentation.color)
+      .setStrokeStyle(2, 0xffffff, 0.8)
+      .setDepth(6)
+    this.physics.add.existing(object)
+    const body = object.body
+    if (!(body instanceof Phaser.Physics.Arcade.Body)) {
+      object.destroy()
+      throw new Error('Arcade physics did not create a power-up body.')
+    }
+    body.setCircle(12)
+    body.setAllowGravity(false)
+    body.setVelocityY(90)
+
+    const label = this.add
+      .text(x, y, presentation.label, {
+        color: '#101426',
+        fontSize: '10px',
+        fontStyle: 'bold',
+      })
+      .setDepth(7)
+      .setOrigin(0.5)
+
+    const drop = { object, label, type }
+    this.powerUpDrops.set(object, drop)
+    this.powerUpGroup.add(object)
+  }
+
+  private removeMissedPowerUps() {
+    for (const drop of this.powerUpDrops.values()) {
+      if (drop.object.y > this.boardHeight + 20) {
+        this.destroyPowerUpDrop(drop)
+      }
+    }
+  }
+
+  private destroyPowerUpDrop(drop: PowerUpDrop) {
+    this.powerUpDrops.delete(drop.object)
+    this.powerUpGroup.remove(drop.object, false, false)
+    drop.label.destroy()
+    drop.object.destroy()
+  }
+
+  private activatePowerUp(type: PowerUpType, sourceBall: Phaser.GameObjects.Arc) {
+    switch (type) {
+      case 'multi-ball':
+        this.activateMultiBall(sourceBall)
+        this.notify('Multi-Ball activated!', 'power-up')
+        break
+      case 'score-booster':
+        this.activateTimedPowerUp(type, POWER_UP_DURATION_MS)
+        this.notify('Score Booster active · 2x points', 'power-up')
+        break
+      case 'slow-motion':
+        this.activateTimedPowerUp(type, SLOW_MOTION_DURATION_MS)
+        this.applyBallSpeedFactor()
+        this.notify('Slow Motion active', 'power-up')
+        break
+      case 'extra-life':
+        this.livesRemaining += 1
+        this.game.events.emit(LIVES_UPDATED_EVENT, this.livesRemaining)
+        this.notify('Extra life +1', 'power-up')
+        break
+    }
+    this.publishActivePowerUps()
+  }
+
+  private activateMultiBall(sourceBall: Phaser.GameObjects.Arc) {
+    const body = sourceBall.body
+    if (
+      !(body instanceof Phaser.Physics.Arcade.Body) ||
+      this.activeBalls.size >= MAX_ACTIVE_BALLS
+    ) {
+      return
+    }
+
+    const velocity = body.velocity.clone()
+    const direction = velocity.length() > 0
+      ? velocity.normalize()
+      : new Phaser.Math.Vector2(0, -1)
+    const speed = Math.max(
+      this.levelConfig.ballSpeed * this.getBallSpeedFactor(),
+      velocity.length(),
+    )
+    const available = Math.min(2, MAX_ACTIVE_BALLS - this.activeBalls.size)
+
+    for (let index = 0; index < available; index += 1) {
+      const angle = index === 0 ? -0.42 : 0.42
+      const splitDirection = direction.clone().rotate(angle)
+      const ball = this.createBall(sourceBall.x, sourceBall.y)
+      const ballBody = ball.body
+      if (ballBody instanceof Phaser.Physics.Arcade.Body) {
+        ballBody.setVelocity(splitDirection.x * speed, splitDirection.y * speed)
+      }
+    }
+  }
+
+  private activateTimedPowerUp(
+    type: TemporaryPowerUpType,
+    duration: number,
+  ) {
+    const previous = this.timedPowerUps.get(type)
+    previous?.timer.remove(false)
+
+    const timer = this.time.delayedCall(duration, () => {
+      this.timedPowerUps.delete(type)
+      if (type === 'slow-motion') {
+        this.applyBallSpeedFactor()
+      }
+      this.notify(`${POWER_UP_PRESENTATION[type].name} expired`, 'power-up')
+      this.publishActivePowerUps()
+    })
+    this.timedPowerUps.set(type, {
+      expiresAt: this.time.now + duration,
+      timer,
+    })
+    this.publishActivePowerUps()
+  }
+
+  private isPowerUpActive(type: TemporaryPowerUpType) {
+    return this.timedPowerUps.has(type)
+  }
+
+  private getBallSpeedFactor() {
+    return this.isPowerUpActive('slow-motion') ? SLOW_MOTION_FACTOR : 1
+  }
+
+  private applyBallSpeedFactor() {
+    const targetSpeed = this.levelConfig.ballSpeed * this.getBallSpeedFactor()
+    for (const ball of this.activeBalls) {
+      const body = ball.body
+      if (!(body instanceof Phaser.Physics.Arcade.Body)) {
+        continue
+      }
+      const velocity = body.velocity.clone()
+      if (velocity.length() > 0) {
+        velocity.normalize().scale(targetSpeed)
+        body.setVelocity(velocity.x, velocity.y)
+      }
+    }
+  }
+
+  private updatePowerUpTimers() {
+    if (this.time.now - this.lastPowerUpUiUpdate < 400) {
+      return
+    }
+    this.lastPowerUpUiUpdate = this.time.now
+    if (
+      this.isPowerUpActive('score-booster') ||
+      this.isPowerUpActive('slow-motion')
+    ) {
+      this.publishActivePowerUps()
+    }
+  }
+
+  private publishActivePowerUps() {
+    const active: ActivePowerUp[] = []
+    for (const type of ['score-booster', 'slow-motion'] as const) {
+      const powerUp = this.timedPowerUps.get(type)
+      if (powerUp) {
+        active.push({
+          type,
+          remainingMs: Math.max(0, powerUp.expiresAt - this.time.now),
+        })
+      }
+    }
+    if (this.activeBalls.size > 1) {
+      active.push({
+        type: 'multi-ball',
+        remainingMs: null,
+        ballCount: this.activeBalls.size,
+      })
+    }
+    this.game.events.emit(ACTIVE_POWER_UPS_UPDATED_EVENT, active)
+  }
+
+  private clearTemporaryPowerUps() {
+    for (const { timer } of this.timedPowerUps.values()) {
+      timer.remove(false)
+    }
+    this.timedPowerUps.clear()
+    this.publishActivePowerUps()
+  }
+
+  private clearPowerUpDrops() {
+    for (const drop of [...this.powerUpDrops.values()]) {
+      this.destroyPowerUpDrop(drop)
+    }
+  }
+
+  private updatePowerUpLabels() {
+    for (const drop of this.powerUpDrops.values()) {
+      drop.label.setPosition(drop.object.x, drop.object.y)
+    }
+  }
+
+  private updateBallTrails() {
+    this.trailGraphics.clear()
+    if (this.reducedMotion) {
+      return
+    }
+
+    for (const [ball, trail] of this.ballTrails) {
+      const body = ball.body
+      if (
+        !(body instanceof Phaser.Physics.Arcade.Body) ||
+        body.velocity.length() < 5
+      ) {
+        trail.points.length = 0
+        continue
+      }
+
+      trail.points.push(new Phaser.Math.Vector2(ball.x, ball.y))
+      if (trail.points.length > 7) {
+        trail.points.shift()
+      }
+      trail.points.forEach((point, index) => {
+        const progress = (index + 1) / trail.points.length
+        this.trailGraphics.fillStyle(0xc4f1ff, progress * 0.28)
+        this.trailGraphics.fillCircle(point.x, point.y, 2 + progress * 2)
+      })
+    }
+  }
+
+  private resetCombo() {
+    if (this.comboCount === 0) {
+      return
+    }
+    this.comboCount = 0
+    this.game.events.emit(COMBO_UPDATED_EVENT, {
+      count: 0,
+      multiplier: 1,
+    } satisfies ComboState)
+  }
+
+  private createBrickBurst(brick: Phaser.GameObjects.Rectangle, color: number) {
+    if (this.reducedMotion) {
+      return
+    }
+
+    const count = 8
+    for (let index = 0; index < count; index += 1) {
+      const angle = (Math.PI * 2 * index) / count
+      const particle = this.add
+        .circle(brick.x, brick.y, Phaser.Math.Between(2, 4), color)
+        .setDepth(8)
+      this.tweens.add({
+        targets: particle,
+        x: brick.x + Math.cos(angle) * Phaser.Math.Between(18, 30),
+        y: brick.y + Math.sin(angle) * Phaser.Math.Between(18, 30),
+        alpha: 0,
+        scale: 0.2,
+        duration: 300,
+        ease: 'Cubic.Out',
+        onComplete: () => particle.destroy(),
+      })
+    }
+    const burst = this.add
+      .circle(brick.x, brick.y, 4, color, 0)
+      .setStrokeStyle(2, color, 0.9)
+      .setDepth(7)
+    this.tweens.add({
+      targets: burst,
+      scale: 5,
+      alpha: 0,
+      duration: 260,
+      ease: 'Cubic.Out',
+      onComplete: () => burst.destroy(),
+    })
+    this.cameras.main.shake(90, 0.002)
+  }
+
+  private showScorePopup(x: number, y: number, points: number) {
+    const popup = this.add
+      .text(x, y - 10, `+${points}`, {
+        color: '#fef08a',
+        fontSize: '14px',
+        fontStyle: 'bold',
+        stroke: '#111827',
+        strokeThickness: 3,
+      })
+      .setDepth(10)
+      .setOrigin(0.5)
+
+    if (this.reducedMotion) {
+      this.scheduleObjectDestroy(popup, 500)
+      return
+    }
+
+    this.tweens.add({
+      targets: popup,
+      y: y - 42,
+      alpha: 0,
+      duration: 650,
+      ease: 'Cubic.Out',
+      onComplete: () => popup.destroy(),
+    })
+  }
+
+  private createCollectionEffect(x: number, y: number, type: PowerUpType) {
+    const color = POWER_UP_PRESENTATION[type].color
+    const effect = this.add
+      .circle(x, y, 5, color, 0)
+      .setStrokeStyle(3, color, 0.9)
+      .setDepth(9)
+    if (this.reducedMotion) {
+      this.scheduleObjectDestroy(effect, 250)
+      return
+    }
+    this.tweens.add({
+      targets: effect,
+      scale: 4,
+      alpha: 0,
+      duration: 280,
+      ease: 'Cubic.Out',
+      onComplete: () => effect.destroy(),
+    })
+  }
+
+  private scheduleObjectDestroy(
+    object: Phaser.GameObjects.GameObject,
+    delay: number,
+  ) {
+    let timer: Phaser.Time.TimerEvent
+    timer = this.time.delayedCall(delay, () => {
+      this.transientTimers.delete(timer)
+      object.destroy()
+    })
+    this.transientTimers.add(timer)
+  }
+
+  private notify(message: string, kind: GameNotification['kind']) {
+    this.game.events.emit(NOTIFICATION_EVENT, {
+      id: this.nextNotificationId,
+      message,
+      kind,
+    } satisfies GameNotification)
+    this.nextNotificationId += 1
   }
 
   private readonly cleanupScene = () => {
@@ -340,5 +947,13 @@ export class ArcadeScene extends Phaser.Scene {
     this.input.off(Phaser.Input.Events.POINTER_MOVE, this.handlePointerMove, this)
     this.input.off(Phaser.Input.Events.POINTER_DOWN, this.handlePointerDown, this)
     this.ballBrickCollider?.destroy()
+    this.ballPowerUpOverlap?.destroy()
+    this.clearTemporaryPowerUps()
+    this.clearPowerUpDrops()
+    for (const timer of this.transientTimers) {
+      timer.remove(false)
+    }
+    this.transientTimers.clear()
+    this.tweens.killAll()
   }
 }
