@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { after, before, test } from 'node:test'
 import { app } from '../app.js'
 import {
@@ -12,7 +12,7 @@ import {
   getDatabase,
   getDatabaseStatus,
 } from '../config/database.js'
-import { config } from '../config/env.js'
+import { config, resolveDataDirectory } from '../config/env.js'
 
 interface PlayerResponse {
   id: string
@@ -124,6 +124,71 @@ async function finishLevelOne(cookie: string, score: number) {
   assert.equal(complete.status, 200)
   return session.sessionId
 }
+
+test('production DATA_DIR accepts the Render Free test path and rejects unsafe paths', () => {
+  const workingDirectory = resolve('/deployment')
+  const temporaryDirectory = resolve('/tmp')
+  const persistentDirectory = resolve('/persistent/brickquest')
+
+  assert.equal(
+    resolveDataDirectory(
+      persistentDirectory,
+      'production',
+      workingDirectory,
+      temporaryDirectory,
+    ),
+    persistentDirectory,
+  )
+  assert.equal(
+    resolveDataDirectory(
+      resolve(temporaryDirectory, 'brickquest'),
+      'production',
+      workingDirectory,
+      temporaryDirectory,
+    ),
+    resolve(temporaryDirectory, 'brickquest'),
+  )
+  assert.throws(
+    () =>
+      resolveDataDirectory(
+        resolve(temporaryDirectory, 'other-data'),
+        'production',
+        workingDirectory,
+        temporaryDirectory,
+      ),
+    /explicit Render Free test path/,
+  )
+  assert.throws(
+    () =>
+      resolveDataDirectory(
+        resolve(workingDirectory, 'data'),
+        'production',
+        workingDirectory,
+        temporaryDirectory,
+      ),
+    /explicit Render Free test path/,
+  )
+  assert.throws(
+    () =>
+      resolveDataDirectory(
+        'relative-data',
+        'production',
+        workingDirectory,
+        temporaryDirectory,
+      ),
+    /absolute path/,
+  )
+  assert.throws(
+    () =>
+      resolveDataDirectory(
+        undefined,
+        'production',
+        workingDirectory,
+        temporaryDirectory,
+      ),
+    /absolute path/,
+  )
+})
 
 test('auth, game persistence, leaderboard, and database restart persistence', async () => {
   const suffix = `${Date.now()}${Math.floor(Math.random() * 10000)}`

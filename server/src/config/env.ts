@@ -22,6 +22,38 @@ if (existsSync(workspaceServerEnv)) {
   }
 }
 
+export function resolveDataDirectory(
+  configuredDataDirectory: string | undefined,
+  environment: string,
+  workingDirectory = process.cwd(),
+  temporaryDirectory = tmpdir(),
+): string {
+  const configuredDirectory = configuredDataDirectory?.trim()
+  if (
+    environment === 'production' &&
+    (!configuredDirectory || !isAbsolute(configuredDirectory))
+  ) {
+    throw new Error(
+      'DATA_DIR must be an absolute path on a persistent mounted directory in production.',
+    )
+  }
+
+  const dataDirectory = resolve(configuredDirectory || 'data')
+  const renderFreeTemporaryDirectory = resolve('/tmp/brickquest')
+  if (
+    environment === 'production' &&
+    (isWithinDirectory(workingDirectory, dataDirectory) ||
+      (isWithinDirectory(temporaryDirectory, dataDirectory) &&
+        dataDirectory !== renderFreeTemporaryDirectory))
+  ) {
+    throw new Error(
+      'DATA_DIR must be outside the deployment directory and OS temporary directory in production, except for the explicit Render Free test path /tmp/brickquest.',
+    )
+  }
+
+  return dataDirectory
+}
+
 const port = Number(process.env.PORT ?? 3000)
 const nodeEnv = process.env.NODE_ENV?.trim() || 'development'
 const configuredDataDirectory = process.env.DATA_DIR?.trim()
@@ -44,26 +76,6 @@ function isWithinDirectory(directory: string, candidate: string): boolean {
 
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
   throw new Error('PORT must be an integer between 1 and 65535.')
-}
-
-if (
-  nodeEnv === 'production' &&
-  (!configuredDataDirectory || !isAbsolute(configuredDataDirectory))
-) {
-  throw new Error(
-    'DATA_DIR must be an absolute path on a persistent mounted directory in production.',
-  )
-}
-
-if (
-  nodeEnv === 'production' &&
-  configuredDataDirectory &&
-  (isWithinDirectory(process.cwd(), configuredDataDirectory) ||
-    isWithinDirectory(tmpdir(), configuredDataDirectory))
-) {
-  throw new Error(
-    'DATA_DIR must be outside the deployment directory and OS temporary directory in production.',
-  )
 }
 
 if (
@@ -100,7 +112,7 @@ if (
 
 export const config = {
   port,
-  dataDirectory: resolve(configuredDataDirectory || 'data'),
+  dataDirectory: resolveDataDirectory(configuredDataDirectory, nodeEnv),
   nodeEnv,
   jwtSecret,
   jwtExpiresInSeconds,

@@ -81,18 +81,23 @@ and applies pending schema migrations on startup. The database uses SQLite
 transactions, foreign keys, and indexes for players, game sessions, scores,
 progress, and leaderboard queries.
 
-In production, set `DATA_DIR` to an **absolute path on a persistent mounted
-disk** (for example, `/var/data/brickquest` after mounting a persistent disk at
-`/var/data`). In production the server rejects a missing or relative `DATA_DIR`
-and paths inside the application working directory or OS temporary directory.
-Do not point it at the deployment checkout or another ephemeral directory.
-Configure the hosting platform's disk mount and environment variable together.
-The mounted filesystem must support SQLite file locking; run one server
-instance per SQLite database file. On a platform that offers persistent
-service disks, create a volume, mount it at a stable path such as `/var/data`,
-and set `DATA_DIR=/var/data/brickquest`; ensure the service user can read and
-write there. The repository does not select a hosting provider, so its
-dashboard steps are provider-specific.
+For durable production storage, set `DATA_DIR` to an **absolute path on a
+persistent mounted disk** (for example, `/var/data/brickquest` after mounting a
+persistent disk at `/var/data`). The server rejects a missing or relative
+production `DATA_DIR`, paths inside the application working directory, and
+temporary paths other than the explicit Render Free test path `/tmp/brickquest`.
+Render Free has no persistent disk: data written to `/tmp/brickquest` is
+ephemeral and can be lost on restart, spin-down, or redeploy. Use that path only
+for disposable testing, not for player accounts, scores, or progress you need
+to retain.
+
+For durable SQLite storage, configure the hosting platform's disk mount and
+environment variable together. The mounted filesystem must support SQLite file
+locking; run one server instance per SQLite database file. On a platform that
+offers persistent service disks, create a volume, mount it at a stable path
+such as `/var/data`, and set `DATA_DIR=/var/data/brickquest`; ensure the service
+user can read and write there. The repository does not select a hosting
+provider, so its dashboard steps are provider-specific.
 
 Existing MongoDB data is not automatically copied into SQLite. Back up or
 export existing records before switching, and import them separately if they
