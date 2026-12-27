@@ -96,7 +96,9 @@ async function login(email: string): Promise<string> {
   })
   assert.equal(response.status, 200)
   const setCookie = response.headers.get('set-cookie')
-  assert(setCookie)
+  if (setCookie === null) {
+    throw new Error('Login response did not include a Set-Cookie header.')
+  }
   return setCookie.split(';', 1)[0]
 }
 
