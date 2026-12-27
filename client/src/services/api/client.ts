@@ -36,6 +36,26 @@ export interface PlayerProgressSnapshot {
   totalGamesPlayed: number
 }
 
+export interface ApiPlayer {
+  id: string
+  username?: string
+  email?: string
+  playerName: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface RegisterPlayerInput {
+  username: string
+  email: string
+  password: string
+}
+
+export interface LoginPlayerInput {
+  email: string
+  password: string
+}
+
 export interface ApiGameSession {
   sessionId: string
   levelNumber: number
@@ -54,6 +74,11 @@ export interface ApiScore {
   comboCount: number
   comboMultiplier: number
   achievedAt: string
+}
+
+export interface ApiLeaderboardEntry extends ApiScore {
+  player: string
+  playerName: string
 }
 
 export interface CompleteGameSessionInput {
@@ -112,6 +137,31 @@ async function request<T>(
   return payload as T
 }
 
+export async function registerPlayer(input: RegisterPlayerInput) {
+  const result = await request<{ player: ApiPlayer }>('/auth/register', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+  return result.player
+}
+
+export async function loginPlayer(input: LoginPlayerInput) {
+  const result = await request<{ player: ApiPlayer }>('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+  return result.player
+}
+
+export async function logoutPlayer() {
+  await request<{ loggedOut: boolean }>('/auth/logout', { method: 'POST' })
+}
+
+export async function fetchCurrentPlayer(signal?: AbortSignal) {
+  const result = await request<{ player: ApiPlayer }>('/auth/me', { signal })
+  return result.player
+}
+
 export async function fetchPlayerProgress(signal?: AbortSignal) {
   const result = await request<{ progress: PlayerProgressSnapshot }>(
     '/progress/me',
@@ -146,4 +196,12 @@ export async function fetchScoreHistory(limit = 5, signal?: AbortSignal) {
     { signal },
   )
   return result.scores
+}
+
+export async function fetchGlobalLeaderboard(limit = 10, signal?: AbortSignal) {
+  const result = await request<{ leaderboard: ApiLeaderboardEntry[] }>(
+    `/scores/leaderboard?limit=${encodeURIComponent(String(limit))}`,
+    { signal },
+  )
+  return result.leaderboard
 }

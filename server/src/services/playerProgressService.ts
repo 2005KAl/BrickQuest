@@ -1,41 +1,38 @@
-import { Types } from 'mongoose'
+import { getDatabase } from '../config/database.js'
 import { HttpError } from '../errors/HttpError.js'
-import { GameSession } from '../models/GameSession.js'
-import { PlayerProgress } from '../models/PlayerProgress.js'
+import { findGameSession } from '../models/GameSession.js'
+import {
+  addCompletedLevel,
+  getPlayerProgressRecord,
+} from '../models/PlayerProgress.js'
 
-export function getPlayerProgress(playerId: Types.ObjectId) {
-  return PlayerProgress.findOneAndUpdate(
-    { player: playerId },
-    { $setOnInsert: { player: playerId } },
-    { new: true, upsert: true, setDefaultsOnInsert: true },
-  )
+export function getPlayerProgress(playerId: string) {
+  return getDatabase()
+    .transaction(() => getPlayerProgressRecord(playerId))()
 }
 
-export async function recordCompletedLevel(
-  playerId: Types.ObjectId,
+export function recordCompletedLevel(
+  playerId: string,
   levelNumber: number,
   sessionId: string,
 ) {
-  const session = await GameSession.findOne({
-    player: playerId,
-    sessionId,
-    levelNumber,
-  })
-  if (!session || session.status !== 'completed') {
-    throw new HttpError(
-      409,
-      'A completed session for this level is required.',
-      'LEVEL_NOT_COMPLETED',
-    )
-  }
-
-  return PlayerProgress.findOneAndUpdate(
-    { player: playerId },
-    {
-      $setOnInsert: { player: playerId },
-      $addToSet: { completedLevels: levelNumber },
-      $max: { highestUnlockedLevel: Math.min(12, levelNumber + 1) },
-    },
-    { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true },
-  )
+  return getDatabase()
+    .transaction(() => {
+      const session = findGameSession(playerId, sessionId)
+      if (!session || session.levelNumber !== levelNumber) {
+        throw new HttpError(
+          409,
+          'A completed session for this level is required.',
+          'LEVEL_NOT_COMPLETED',
+        )
+      }
+      if (session.status !== 'completed') {
+        throw new HttpError(
+          409,
+          'A completed session for this level is required.',
+          'LEVEL_NOT_COMPLETED',
+        )
+      }
+      return addCompletedLevel(playerId, levelNumber)
+    })()
 }

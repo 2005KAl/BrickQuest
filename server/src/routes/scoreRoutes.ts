@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import {
   listHighestScores,
+  listGlobalLeaderboard,
   listLevelScores,
   listScores,
   saveScore,
@@ -13,6 +14,7 @@ export const scoreRoutes = Router()
 
 scoreRoutes.use(requirePlayerIdentity, requireDatabaseConnection)
 scoreRoutes.post('/', asyncHandler(saveScore))
+scoreRoutes.get('/leaderboard', asyncHandler(listGlobalLeaderboard))
 scoreRoutes.get('/highest', asyncHandler(listHighestScores))
 scoreRoutes.get('/level/:levelNumber', asyncHandler(listLevelScores))
 scoreRoutes.get('/', asyncHandler(listScores))

@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express'
 import { getPlayerIdentity } from '../middleware/playerIdentity.js'
 import {
+  getGlobalLeaderboard,
   getHighestScores,
   getPlayerScores,
   saveFinishedSessionScore,
@@ -92,4 +93,15 @@ export async function listLevelScores(
     level,
   )
   response.status(200).json({ scores })
+}
+
+export async function listGlobalLeaderboard(
+  request: Request,
+  response: Response,
+): Promise<void> {
+  const scores = getGlobalLeaderboard(
+    getLimit(request.query.limit),
+    getOptionalLevel(request.query.levelNumber),
+  )
+  response.status(200).json({ leaderboard: scores })
 }

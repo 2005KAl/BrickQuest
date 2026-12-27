@@ -1,11 +1,15 @@
 import { AnimatePresence, motion } from 'framer-motion'
 import { useEffect, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
+import { AccountMenu } from '../components/AccountMenu'
 import { AppShell } from '../components/AppShell'
 import { GAME_NAME } from '../config/game'
 import { LEVELS } from '../game/levels'
 import {
+  fetchGlobalLeaderboard,
   fetchPlayerProgress,
   getApiFailureMessage,
+  type ApiLeaderboardEntry,
 } from '../services/api/client'
 import { useGameStore } from '../store/gameStore'
 
@@ -20,10 +24,21 @@ const getMapColumn = (index: number) => {
 
 export function HomePage({ onPlay }: HomePageProps) {
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const location = useLocation()
+  const navigate = useNavigate()
+  const [authNotice] = useState(
+    () =>
+      (location.state as { authNotice?: string } | null)?.authNotice ?? '',
+  )
   const [progressSync, setProgressSync] = useState<
     'loading' | 'synced' | 'offline'
   >('loading')
   const [progressSyncMessage, setProgressSyncMessage] = useState('')
+  const [leaderboard, setLeaderboard] = useState<ApiLeaderboardEntry[]>([])
+  const [leaderboardState, setLeaderboardState] = useState<
+    'loading' | 'loaded' | 'offline'
+  >('loading')
+  const [leaderboardError, setLeaderboardError] = useState('')
   const reducedMotion = useGameStore((state) => state.reducedMotion)
   const toggleReducedMotion = useGameStore(
     (state) => state.toggleReducedMotion,
@@ -33,6 +48,12 @@ export function HomePage({ onPlay }: HomePageProps) {
   )
   const completedLevels = useGameStore((state) => state.completedLevels)
   const syncProgress = useGameStore((state) => state.syncProgress)
+  useEffect(() => {
+    if ((location.state as { authNotice?: string } | null)?.authNotice) {
+      navigate(location.pathname, { replace: true, state: null })
+    }
+  }, [location.pathname, location.state, navigate])
+
   useEffect(() => {
     const controller = new AbortController()
     fetchPlayerProgress(controller.signal)
@@ -49,6 +70,22 @@ export function HomePage({ onPlay }: HomePageProps) {
       })
     return () => controller.abort()
   }, [syncProgress])
+  useEffect(() => {
+    const controller = new AbortController()
+    fetchGlobalLeaderboard(10, controller.signal)
+      .then((entries) => {
+        setLeaderboard(entries)
+        setLeaderboardState('loaded')
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) {
+          return
+        }
+        setLeaderboardError(getApiFailureMessage(error))
+        setLeaderboardState('offline')
+      })
+    return () => controller.abort()
+  }, [])
   const mapPath = LEVELS.map((_, index) => {
     const column = getMapColumn(index)
     const row = Math.floor(index / 3)
@@ -63,7 +100,7 @@ export function HomePage({ onPlay }: HomePageProps) {
         initial={reducedMotion ? false : { opacity: 0, y: 12 }}
         transition={{ duration: reducedMotion ? 0 : 0.35, ease: 'easeOut' }}
       >
-        <header className="flex min-h-20 items-center justify-between border-b border-white/10">
+        <header className="flex min-h-20 flex-wrap items-center justify-between gap-3 border-b border-white/10 py-3">
           <div className="flex items-center gap-3">
             <span className="grid h-11 w-11 place-items-center rounded-2xl bg-gradient-to-br from-amber-300 to-orange-400 text-lg font-black text-orange-950 shadow-lg shadow-orange-500/20">
               BQ
@@ -72,19 +109,31 @@ export function HomePage({ onPlay }: HomePageProps) {
               {GAME_NAME}
             </h1>
           </div>
-          <button
-            aria-haspopup="dialog"
-            className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-4 text-sm font-bold text-white transition hover:border-amber-200/50 hover:bg-amber-200/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-200"
-            onClick={() => setSettingsOpen(true)}
-            type="button"
-          >
-            <SettingsIcon />
-            Settings
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <AccountMenu />
+            <button
+              aria-haspopup="dialog"
+              className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-3 text-xs font-bold text-white transition hover:border-amber-200/50 hover:bg-amber-200/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-200 sm:min-h-11 sm:px-4 sm:text-sm"
+              onClick={() => setSettingsOpen(true)}
+              type="button"
+            >
+              <SettingsIcon />
+              Settings
+            </button>
+          </div>
         </header>
 
         <section className="mx-auto max-w-3xl pb-12 pt-8 sm:pb-16 sm:pt-12">
           <div className="text-center">
+            {authNotice && (
+              <p
+                aria-live="polite"
+                className="mb-5 inline-flex rounded-full border border-emerald-200/20 bg-emerald-200/[0.07] px-4 py-2 text-sm font-semibold text-emerald-100"
+                role="status"
+              >
+                {authNotice}
+              </p>
+            )}
             <p className="text-xs font-black uppercase tracking-[0.3em] text-amber-200">
               Your adventure
             </p>
@@ -177,6 +226,70 @@ export function HomePage({ onPlay }: HomePageProps) {
           </div>
         </section>
       </motion.div>
+
+      <section
+        aria-labelledby="leaderboard-title"
+        className="mx-auto mb-12 max-w-3xl rounded-[2rem] border border-white/10 bg-slate-950/55 p-5 shadow-2xl sm:mb-16 sm:p-8"
+      >
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <p className="text-xs font-black uppercase tracking-[0.25em] text-cyan-200">
+              All players
+            </p>
+            <h2
+              className="mt-2 text-2xl font-black tracking-tight text-white"
+              id="leaderboard-title"
+            >
+              Global leaderboard
+            </h2>
+          </div>
+          <p className="text-xs font-semibold text-slate-500">
+            Top 10 scores across every level
+          </p>
+        </div>
+        {leaderboardState === 'loading' && (
+          <p aria-live="polite" className="mt-5 text-sm text-slate-400" role="status">
+            Loading leaderboard…
+          </p>
+        )}
+        {leaderboardState === 'offline' && (
+          <p
+            aria-live="polite"
+            className="mt-5 rounded-xl border border-amber-200/15 bg-amber-200/[0.05] px-4 py-3 text-sm text-amber-100"
+            role="status"
+          >
+            {leaderboardError}
+          </p>
+        )}
+        {leaderboardState === 'loaded' && leaderboard.length === 0 && (
+          <p className="mt-5 text-sm text-slate-400">
+            No scores yet. Complete a game to claim the first spot.
+          </p>
+        )}
+        {leaderboardState === 'loaded' && leaderboard.length > 0 && (
+          <ol aria-label="Global high scores" className="mt-5 space-y-2">
+            {leaderboard.map((entry, index) => (
+              <li
+                className="grid grid-cols-[2rem_minmax(0,1fr)_auto] items-center gap-3 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-3 sm:grid-cols-[2.5rem_minmax(0,1fr)_6rem_8rem] sm:px-4"
+                key={entry.sessionId}
+              >
+                <span className="text-center text-sm font-black tabular-nums text-amber-200">
+                  {index + 1}
+                </span>
+                <span className="min-w-0 truncate font-bold text-white">
+                  {entry.playerName}
+                </span>
+                <span className="hidden text-center text-xs font-semibold text-slate-400 sm:block">
+                  Level {entry.levelNumber}
+                </span>
+                <span className="text-right font-black tabular-nums text-cyan-100">
+                  {entry.score.toLocaleString()}
+                </span>
+              </li>
+            ))}
+          </ol>
+        )}
+      </section>
 
       <AnimatePresence>
         {settingsOpen && (

@@ -1,4 +1,3 @@
-import mongoose from 'mongoose'
 import type { ErrorRequestHandler, RequestHandler } from 'express'
 import { HttpError } from '../errors/HttpError.js'
 
@@ -20,27 +19,33 @@ export const errorHandler: ErrorRequestHandler = (
     statusCode = error.statusCode
     code = error.code
     message = error.message
-  } else if (error instanceof mongoose.Error.ValidationError) {
-    statusCode = 400
-    code = 'VALIDATION_ERROR'
-    message = 'Request data failed validation.'
-  } else if (error instanceof mongoose.Error.CastError) {
-    statusCode = 400
-    code = 'INVALID_FIELD'
-    message = 'A request field has an invalid value.'
-  } else if (error instanceof mongoose.Error.MongooseServerSelectionError) {
-    statusCode = 503
-    code = 'DATABASE_UNAVAILABLE'
-    message = 'Database is temporarily unavailable.'
-  } else if (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    error.code === 11000
-  ) {
-    statusCode = 409
-    code = 'DUPLICATE_RECORD'
-    message = 'A record with the same unique value already exists.'
+  } else if (typeof error === 'object' && error !== null && 'code' in error) {
+    const errorCode = error.code
+    if (
+      typeof errorCode === 'string' &&
+      (errorCode === 'SQLITE_CONSTRAINT_UNIQUE' ||
+        errorCode === 'SQLITE_CONSTRAINT_PRIMARYKEY')
+    ) {
+      statusCode = 409
+      code = 'DUPLICATE_RECORD'
+      message = 'A record with the same unique value already exists.'
+    } else if (
+      typeof errorCode === 'string' &&
+      errorCode.startsWith('SQLITE_CONSTRAINT_')
+    ) {
+      statusCode = 400
+      code = 'VALIDATION_ERROR'
+      message = 'Request data failed validation.'
+    } else if (
+      typeof errorCode === 'string' &&
+      ['SQLITE_BUSY', 'SQLITE_LOCKED', 'SQLITE_CANTOPEN', 'SQLITE_IOERR'].includes(
+        errorCode,
+      )
+    ) {
+      statusCode = 503
+      code = 'DATABASE_UNAVAILABLE'
+      message = 'Database is temporarily unavailable.'
+    }
   } else if (
     typeof error === 'object' &&
     error !== null &&

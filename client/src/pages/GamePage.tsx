@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
+import { AccountMenu } from '../components/AccountMenu'
 import { AppShell } from '../components/AppShell'
 import { GameStat } from '../components/GameStat'
 import { PhaserGame } from '../components/PhaserGame'
@@ -25,6 +26,30 @@ interface GamePageProps {
   onBack: () => void
 }
 
+interface SessionRequest {
+  key: string
+  controller: AbortController
+}
+
+function abortSessionRequestAfterCleanup(
+  generation: number,
+  generationRef: { current: number },
+  requestRef: { current: SessionRequest | null },
+  request: SessionRequest,
+) {
+  queueMicrotask(() => {
+    if (
+      generationRef.current === generation ||
+      requestRef.current?.key !== request.key
+    ) {
+      request.controller.abort()
+      if (requestRef.current === request) {
+        requestRef.current = null
+      }
+    }
+  })
+}
+
 export default function GamePage({ onBack }: GamePageProps) {
   const [score, setScore] = useState(0)
   const [livesRemaining, setLivesRemaining] = useState(STARTING_LIVES_COUNT)
@@ -48,6 +73,8 @@ export default function GamePage({ onBack }: GamePageProps) {
     maxComboMultiplier: 1,
   })
   const sessionIdRef = useRef<string | null>(null)
+  const sessionRequestRef = useRef<SessionRequest | null>(null)
+  const sessionRequestGenerationRef = useRef(0)
   const pendingCompletionRef = useRef<CompleteGameSessionInput | null>(null)
   const isPaused = useGameStore((state) => state.isPaused)
   const togglePause = useGameStore((state) => state.togglePause)
@@ -156,40 +183,62 @@ export default function GamePage({ onBack }: GamePageProps) {
   }, [])
 
   useEffect(() => {
-    const controller = new AbortController()
-    sessionIdRef.current = null
-    pendingCompletionRef.current = null
-    startGameSession(currentLevel, controller.signal)
-      .then((session) => {
-        if (controller.signal.aborted) {
-          return
-        }
-        sessionIdRef.current = session.sessionId
-        const pending = pendingCompletionRef.current
-        if (pending) {
-          saveSessionResult(session.sessionId, pending)
-          pendingCompletionRef.current = null
-        }
-        setScoreHistoryLoading(true)
-        return fetchScoreHistory(5, controller.signal)
-          .then((scores) => {
-            if (!controller.signal.aborted) {
-              setScoreHistory(scores)
-            }
-          })
-          .catch((error: unknown) => {
-            if (!controller.signal.aborted) {
-              setSyncNotice(getApiFailureMessage(error))
-            }
-          })
-          .finally(() => setScoreHistoryLoading(false))
-      })
-      .catch((error: unknown) => {
-        if (!controller.signal.aborted) {
-          setSyncNotice(getApiFailureMessage(error))
-        }
-      })
-    return () => controller.abort()
+    const requestKey = `${currentLevel}:${restartToken}`
+    const generation = ++sessionRequestGenerationRef.current
+    const previousRequest = sessionRequestRef.current
+    const request =
+      previousRequest?.key === requestKey
+        ? previousRequest
+        : { key: requestKey, controller: new AbortController() }
+
+    if (request !== previousRequest) {
+      sessionRequestRef.current = request
+      sessionIdRef.current = null
+      pendingCompletionRef.current = null
+      startGameSession(currentLevel, request.controller.signal)
+        .then((session) => {
+          if (request.controller.signal.aborted) {
+            return
+          }
+          sessionIdRef.current = session.sessionId
+          const pending = pendingCompletionRef.current
+          if (pending) {
+            saveSessionResult(session.sessionId, pending)
+            pendingCompletionRef.current = null
+          }
+          setScoreHistoryLoading(true)
+          return fetchScoreHistory(5, request.controller.signal)
+            .then((scores) => {
+              if (!request.controller.signal.aborted) {
+                setScoreHistory(scores)
+              }
+            })
+            .catch((error: unknown) => {
+              if (!request.controller.signal.aborted) {
+                setSyncNotice(getApiFailureMessage(error))
+              }
+            })
+            .finally(() => {
+              if (!request.controller.signal.aborted) {
+                setScoreHistoryLoading(false)
+              }
+            })
+        })
+        .catch((error: unknown) => {
+          if (!request.controller.signal.aborted) {
+            setSyncNotice(getApiFailureMessage(error))
+          }
+        })
+    }
+
+    return () => {
+      abortSessionRequestAfterCleanup(
+        generation,
+        sessionRequestGenerationRef,
+        sessionRequestRef,
+        request,
+      )
+    }
   }, [currentLevel, restartToken, saveSessionResult])
 
   useEffect(() => {
@@ -209,7 +258,7 @@ export default function GamePage({ onBack }: GamePageProps) {
         initial={reducedMotion ? false : { opacity: 0, y: 12 }}
         transition={{ duration: reducedMotion ? 0 : 0.35, ease: 'easeOut' }}
       >
-        <header className="flex min-h-20 items-center justify-between gap-4 border-b border-white/[0.07]">
+        <header className="flex min-h-20 flex-wrap items-center justify-between gap-3 border-b border-white/[0.07] py-3">
           <button
             className="inline-flex min-h-11 items-center gap-2 rounded-xl px-2 text-sm font-semibold text-slate-300 transition hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-200"
             onClick={onBack}
@@ -229,15 +278,18 @@ export default function GamePage({ onBack }: GamePageProps) {
             </p>
           </div>
 
-          <button
-            aria-label={isPaused ? 'Resume game' : 'Pause game'}
-            className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-3 text-sm font-semibold text-white transition hover:border-cyan-200/30 hover:bg-cyan-200/[0.07] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-200 sm:px-4"
-            onClick={togglePause}
-            type="button"
-          >
-            {isPaused ? <ResumeIcon /> : <PauseIcon />}
-            <span className="hidden sm:inline">{isPaused ? 'Resume' : 'Pause'}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <AccountMenu />
+            <button
+              aria-label={isPaused ? 'Resume game' : 'Pause game'}
+              className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-3 text-xs font-semibold text-white transition hover:border-cyan-200/30 hover:bg-cyan-200/[0.07] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-200 sm:min-h-11 sm:px-4 sm:text-sm"
+              onClick={togglePause}
+              type="button"
+            >
+              {isPaused ? <ResumeIcon /> : <PauseIcon />}
+              <span className="hidden sm:inline">{isPaused ? 'Resume' : 'Pause'}</span>
+            </button>
+          </div>
         </header>
 
         <div className="mx-auto max-w-5xl py-8 sm:py-12">
