@@ -26,6 +26,12 @@ const SLOW_MOTION_FACTOR = 0.65
 const MAX_COMBO_MULTIPLIER = 5
 const MAX_ACTIVE_BALLS = 8
 const STARTING_LIVES = 3
+const PADDLE_WIDTH = 112
+const PADDLE_HEIGHT = 14
+const PADDLE_SPEED = 520
+const PADDLE_BOTTOM_OFFSET = 34
+const MAX_PADDLE_BOUNCE_ANGLE = Math.PI / 3
+const MAX_PADDLE_FRAME_DELTA_MS = 50
 
 export type PowerUpType =
   | 'multi-ball'
@@ -93,11 +99,14 @@ export class ArcadeScene extends Phaser.Scene {
   private balls!: Phaser.Physics.Arcade.Group
   private powerUpGroup!: Phaser.Physics.Arcade.Group
   private ball!: Phaser.GameObjects.Arc
+  private paddle!: Phaser.GameObjects.Rectangle
   private boardGraphics!: Phaser.GameObjects.Graphics
   private trajectory!: Phaser.GameObjects.Graphics
   private trailGraphics!: Phaser.GameObjects.Graphics
   private ballBrickCollider?: Phaser.Physics.Arcade.Collider
+  private ballPaddleCollider?: Phaser.Physics.Arcade.Collider
   private ballPowerUpOverlap?: Phaser.Physics.Arcade.Collider
+  private cursors?: Phaser.Types.Input.Keyboard.CursorKeys
   private ballLifecycle: BallLifecycle = 'READY'
   private aimDirection = new Phaser.Math.Vector2(0, -1)
   private boardWidth = 0
@@ -141,7 +150,13 @@ export class ArcadeScene extends Phaser.Scene {
     this.boardGraphics = this.add.graphics().setDepth(0)
     this.trailGraphics = this.add.graphics().setDepth(1)
     this.trajectory = this.add.graphics().setDepth(2)
+    this.paddle = this.add
+      .rectangle(0, 0, PADDLE_WIDTH, PADDLE_HEIGHT, 0x38bdf8)
+      .setStrokeStyle(2, 0xe0fbff, 0.9)
+      .setDepth(4)
+    this.physics.add.existing(this.paddle, true)
     this.ball = this.createBall(0, 0)
+    this.cursors = this.input.keyboard?.createCursorKeys()
 
     this.scale.on(Phaser.Scale.Events.RESIZE, this.handleResize, this)
     this.input.on(Phaser.Input.Events.POINTER_MOVE, this.handlePointerMove, this)
@@ -151,9 +166,18 @@ export class ArcadeScene extends Phaser.Scene {
     this.drawBoard(this.scale.width, this.scale.height)
   }
 
-  update() {
+  update(_time: number, delta: number) {
     if (this.ballLifecycle === 'GAME_OVER' || this.ballLifecycle === 'LEVEL_WON') {
       return
+    }
+
+    const paddleDirection =
+      Number(this.cursors?.right.isDown) - Number(this.cursors?.left.isDown)
+    if (paddleDirection !== 0) {
+      const frameDelta = Math.min(delta, MAX_PADDLE_FRAME_DELTA_MS)
+      this.movePaddleToX(
+        this.paddle.x + paddleDirection * PADDLE_SPEED * (frameDelta / 1000),
+      )
     }
 
     this.removeFallenBalls()
@@ -170,6 +194,8 @@ export class ArcadeScene extends Phaser.Scene {
   private readonly handlePointerMove = (pointer: Phaser.Input.Pointer) => {
     if (this.ballLifecycle === 'READY') {
       this.updateAim(pointer)
+    } else if (this.ballLifecycle === 'IN_FLIGHT') {
+      this.movePaddleToX(pointer.x)
     }
   }
 
@@ -269,6 +295,52 @@ export class ArcadeScene extends Phaser.Scene {
     }
   }
 
+  private readonly handleBallPaddleHit = (
+    ballObject:
+      | Phaser.Types.Physics.Arcade.GameObjectWithBody
+      | Phaser.Physics.Arcade.Body
+      | Phaser.Physics.Arcade.StaticBody
+      | Phaser.Tilemaps.Tile,
+    paddleObject:
+      | Phaser.Types.Physics.Arcade.GameObjectWithBody
+      | Phaser.Physics.Arcade.Body
+      | Phaser.Physics.Arcade.StaticBody
+      | Phaser.Tilemaps.Tile,
+  ) => {
+    if (
+      this.ballLifecycle !== 'IN_FLIGHT' ||
+      !(ballObject instanceof Phaser.GameObjects.Arc) ||
+      paddleObject !== this.paddle
+    ) {
+      return
+    }
+
+    const body = ballObject.body
+    if (!(body instanceof Phaser.Physics.Arcade.Body)) {
+      return
+    }
+
+    const hitPosition = Phaser.Math.Clamp(
+      (ballObject.x - this.paddle.x) / (this.paddle.width / 2),
+      -1,
+      1,
+    )
+    const bounceAngle = hitPosition * MAX_PADDLE_BOUNCE_ANGLE
+    const speed = Math.max(
+      body.velocity.length(),
+      this.levelConfig.ballSpeed * this.getBallSpeedFactor(),
+    )
+    const x = ballObject.x
+    const y = this.paddle.y - PADDLE_HEIGHT / 2 - BALL_RADIUS - 1
+
+    ballObject.setPosition(x, y)
+    body.reset(x, y)
+    body.setVelocity(
+      Math.sin(bounceAngle) * speed,
+      -Math.cos(bounceAngle) * speed,
+    )
+  }
+
   private readonly handlePowerUpCollected = (
     ballObject:
       | Phaser.Types.Physics.Arcade.GameObjectWithBody
@@ -309,6 +381,15 @@ export class ArcadeScene extends Phaser.Scene {
       Math.max(1, height - WALL_INSET * 2),
     )
     this.physics.world.setBoundsCollision(true, true, true, false)
+    this.paddle.setSize(
+      Math.min(PADDLE_WIDTH, Math.max(1, width - WALL_INSET * 2)),
+      PADDLE_HEIGHT,
+    )
+    const paddleX = this.paddle.x === 0 ? width / 2 : this.paddle.x
+    this.positionPaddle(
+      paddleX,
+      Math.max(WALL_INSET + PADDLE_HEIGHT / 2, height - PADDLE_BOTTOM_OFFSET),
+    )
 
     this.boardGraphics.clear()
     this.boardGraphics.lineStyle(1, 0x26324e, 0.8)
@@ -332,6 +413,13 @@ export class ArcadeScene extends Phaser.Scene {
         this.balls,
         this.bricks,
         this.handleBrickHit,
+        undefined,
+        this,
+      )
+      this.ballPaddleCollider = this.physics.add.collider(
+        this.balls,
+        this.paddle,
+        this.handleBallPaddleHit,
         undefined,
         this,
       )
@@ -532,8 +620,8 @@ export class ArcadeScene extends Phaser.Scene {
       }
     }
 
-    const x = this.boardWidth / 2
-    const y = this.boardHeight - 42
+    const x = this.paddle.x
+    const y = this.paddle.y - PADDLE_HEIGHT / 2 - BALL_RADIUS - 2
     const body = this.ball.body
     if (!(body instanceof Phaser.Physics.Arcade.Body)) {
       throw new Error('Primary ball lost its Arcade physics body.')
@@ -549,6 +637,47 @@ export class ArcadeScene extends Phaser.Scene {
     this.ballLifecycle = 'READY'
     this.drawTrajectory()
     this.publishActivePowerUps()
+  }
+
+  private positionPaddle(x: number, y: number) {
+    const halfWidth = this.paddle.width / 2
+    const minX = WALL_INSET + halfWidth
+    const maxX = this.boardWidth - WALL_INSET - halfWidth
+    const clampedX =
+      minX <= maxX
+        ? Phaser.Math.Clamp(x, minX, maxX)
+        : this.boardWidth / 2
+
+    this.paddle.setPosition(clampedX, y)
+    const body = this.paddle.body
+    if (body instanceof Phaser.Physics.Arcade.StaticBody) {
+      body.updateFromGameObject()
+    }
+
+    if (this.ballLifecycle === 'READY') {
+      this.positionReadyBall()
+    }
+  }
+
+  private movePaddleToX(x: number) {
+    this.positionPaddle(x, this.paddle.y)
+  }
+
+  private positionReadyBall() {
+    if (this.ballLifecycle !== 'READY') {
+      return
+    }
+
+    const x = this.paddle.x
+    const y = this.paddle.y - PADDLE_HEIGHT / 2 - BALL_RADIUS - 2
+    const body = this.ball.body
+    this.ball.setPosition(x, y)
+    if (body instanceof Phaser.Physics.Arcade.Body) {
+      body.reset(x, y)
+      body.setVelocity(0, 0)
+      body.enable = false
+    }
+    this.drawTrajectory()
   }
 
   private updateAim(pointer: Phaser.Input.Pointer) {
@@ -947,6 +1076,7 @@ export class ArcadeScene extends Phaser.Scene {
     this.input.off(Phaser.Input.Events.POINTER_MOVE, this.handlePointerMove, this)
     this.input.off(Phaser.Input.Events.POINTER_DOWN, this.handlePointerDown, this)
     this.ballBrickCollider?.destroy()
+    this.ballPaddleCollider?.destroy()
     this.ballPowerUpOverlap?.destroy()
     this.clearTemporaryPowerUps()
     this.clearPowerUpDrops()
